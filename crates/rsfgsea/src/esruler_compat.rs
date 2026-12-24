@@ -200,16 +200,20 @@ struct Witness {
 }
 
 impl Witness {
+    /// Stands for no witness. So many misses keep it below any bound.
+    const NONE: Self = Self {
+        pos: EMPTY,
+        coef_ns: 0,
+        coef_const: 1 << 31,
+    };
+
+    /// Follow a swap. Written without branches, as their outcome is random.
     #[inline(always)]
     fn swap(&mut self, removed: (u32, i64), added: (u32, i64)) {
-        if removed.0 < self.pos {
-            self.coef_const += 1;
-            self.coef_ns -= removed.1;
-        }
-        if added.0 < self.pos {
-            self.coef_const -= 1;
-            self.coef_ns += added.1;
-        }
+        let loses = i64::from(removed.0 < self.pos);
+        let gains = i64::from(added.0 < self.pos);
+        self.coef_const += loses - gains;
+        self.coef_ns += (added.1 & -gains) - (removed.1 & -loses);
     }
 }
 
@@ -233,7 +237,7 @@ struct SampleChunks {
     /// Sum of the ranks of all positions.
     ns: i64,
     hash: u64,
-    witness: Option<Witness>,
+    witness: Witness,
 }
 
 impl SampleChunks {
@@ -252,7 +256,7 @@ impl SampleChunks {
             sums: vec![0; n_chunks],
             ns: 0,
             hash: 0,
-            witness: None,
+            witness: Witness::NONE,
         };
         let mut rest = sample;
         for c in 0..n_chunks {
@@ -659,16 +663,15 @@ impl EsRulerCompat {
             let new_part = (new_chunk, new_rank, self.gene_hashes[new_pos as usize]);
             sample.retotal(old_part, new_part);
 
-            sample.witness = sample.witness.filter(|w| w.pos != old_pos);
-            if let Some(w) = &mut sample.witness {
-                w.swap((old_pos, old_rank), (new_pos, new_rank));
+            if sample.witness.pos == old_pos {
+                sample.witness = Witness::NONE;
             }
+            let witness = &mut sample.witness;
+            witness.swap((old_pos, old_rank), (new_pos, new_rank));
 
             let strictly = sample.hash <= bound.hash;
             let above_bound = BoundTest::new(sample.ns, nk_diff, bound.score, strictly);
-            if let Some(w) = &sample.witness
-                && above_bound.passes(w.coef_ns, w.coef_const)
-            {
+            if above_bound.passes(sample.witness.coef_ns, sample.witness.coef_const) {
                 moves += 1;
                 continue;
             }
@@ -706,7 +709,7 @@ impl EsRulerCompat {
                 next = end;
             }
 
-            if found.is_some() {
+            if let Some(found) = found {
                 sample.witness = found;
                 moves += 1;
                 continue;
@@ -716,9 +719,8 @@ impl EsRulerCompat {
             sample.remove(new_chunk, new_offset);
             sample.insert(old_chunk, old_offset, old_pos);
             sample.retotal(new_part, old_part);
-            if let Some(w) = &mut sample.witness {
-                w.swap((new_pos, new_rank), (old_pos, old_rank));
-            }
+            let witness = &mut sample.witness;
+            witness.swap((new_pos, new_rank), (old_pos, old_rank));
         }
 
         moves
