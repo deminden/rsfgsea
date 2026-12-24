@@ -1,6 +1,6 @@
 use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyAny;
+use pyo3::types::{PyAny, PyDict};
 use pyo3::{IntoPyObjectExt, Py};
 use rsfgsea::prelude::*;
 use std::collections::HashMap;
@@ -22,9 +22,22 @@ fn parse<T: Keyword>(name: &str, value: &str) -> PyResult<T> {
     T::parse_as(name, value).map_err(value_error)
 }
 
-fn ranked_list(ranks: HashMap<String, f64>) -> RankedList {
-    let (genes, scores) = ranks.into_iter().unzip();
-    RankedList::new(genes, scores)
+/// Gene scores in the order of the Python dict, which decides between tied genes.
+struct Ranks(RankedList);
+
+impl<'py> FromPyObject<'_, 'py> for Ranks {
+    type Error = PyErr;
+
+    fn extract(ranks: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        let ranks = ranks.cast::<PyDict>()?;
+        let mut genes = Vec::with_capacity(ranks.len());
+        let mut scores = Vec::with_capacity(ranks.len());
+        for (gene, score) in ranks.iter() {
+            genes.push(gene.extract()?);
+            scores.push(score.extract()?);
+        }
+        Ok(Self(RankedList::new(genes, scores)))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -33,7 +46,7 @@ fn ranked_list(ranks: HashMap<String, f64>) -> RankedList {
 #[pyo3(signature = (ranks, gmt_path, nPermSimple=1000, seed=None, nproc=0, minSize=None, maxSize=None, eps=1e-50, scoreType="std", gseaParam=1.0, mode="fgsea", nperm=None, sampleSize=101, gpu=false, method="classic", decor_cache=None, decor_expression=None, decor_preset=None, decor_stringency=None, decor_weight_formula=None, decor_alpha=None, decor_threshold=None, decor_gamma=None, decor_penalty_floor=None, decor_scale_epsilon=1e-12, decor_cache_mode="auto", decor_correlation="pearson", decor_redundancy="positive_mean", blitz_anchors=40, blitz_symmetric=false, blitz_center=true, blitz_accuracy=40, blitz_deep_accuracy=50, blitz_signature_cache=true))]
 fn run_gsea_py(
     py: Python<'_>,
-    ranks: HashMap<String, f64>,
+    ranks: Ranks,
     gmt_path: String,
     nPermSimple: usize,
     seed: Option<u64>,
@@ -131,7 +144,7 @@ fn run_gsea_py(
             .num_threads(nproc)
             .build_global();
     }
-    let ranks = ranked_list(ranks);
+    let Ranks(ranks) = ranks;
     let pathways = read_gmt(&gmt_path)
         .map_err(|e| PyIOError::new_err(e.to_string()))?
         .pathways;
@@ -171,7 +184,7 @@ fn results_to_py(
 #[pyfunction]
 #[pyo3(signature = (ranks, pathway_genes, output_path, pathway_name="pathway", scoreType="std", gseaParam=1.0, width_inches=3.0, height_inches=2.2, dpi=300, transparent_background=false, title=None))]
 fn write_enrichment_plot_png_py(
-    ranks: HashMap<String, f64>,
+    ranks: Ranks,
     pathway_genes: Vec<String>,
     output_path: String,
     pathway_name: &str,
@@ -184,7 +197,7 @@ fn write_enrichment_plot_png_py(
     title: Option<String>,
 ) -> PyResult<()> {
     let score_type = parse("scoreType", scoreType)?;
-    let ranks = ranked_list(ranks);
+    let Ranks(ranks) = ranks;
     let pathway = Pathway {
         name: pathway_name.to_string(),
         description: None,
@@ -214,7 +227,7 @@ fn write_enrichment_plot_png_py(
 #[pyo3(signature = (ranks, pathways, results, output_path, gseaParam=1.0, width_inches=5.6, height_inches=None, dpi=300, transparent_background=false))]
 fn write_gsea_table_plot_png_py(
     py: Python<'_>,
-    ranks: HashMap<String, f64>,
+    ranks: Ranks,
     pathways: Vec<(String, Vec<String>)>,
     results: Vec<HashMap<String, Py<PyAny>>>,
     output_path: String,
@@ -224,7 +237,7 @@ fn write_gsea_table_plot_png_py(
     dpi: u32,
     transparent_background: bool,
 ) -> PyResult<()> {
-    let ranks = ranked_list(ranks);
+    let Ranks(ranks) = ranks;
 
     let pathways: Vec<Pathway> = pathways
         .into_iter()
