@@ -188,14 +188,46 @@ impl ChunkLayout {
     }
 }
 
-/// Positions moved at once when a chunk shifts.
-const SHIFT_LANES: usize = 8;
+/// A position whose prefix scored above the bound before.
+///
+/// Its prefix is updated with every swap and usually still passes, which
+/// settles a proposal without a scan.
+#[derive(Clone, Copy, Debug)]
+struct Witness {
+    pos: u32,
+    coef_ns: i64,
+    coef_const: i64,
+}
+
+impl Witness {
+    /// Stands for no witness. So many misses keep it below any bound.
+    const NONE: Self = Self {
+        pos: EMPTY,
+        coef_ns: 0,
+        coef_const: 1 << 31,
+    };
+
+    /// Follow a swap. Written without branches, as their outcome is random.
+    #[inline(always)]
+    fn swap(&mut self, removed: (u32, i64), added: (u32, i64)) {
+        let loses = i64::from(removed.0 < self.pos);
+        let gains = i64::from(added.0 < self.pos);
+        self.coef_const += loses - gains;
+        self.coef_ns += (added.1 & -gains) - (removed.1 & -loses);
+    }
+}
+
+/// Fills the slots behind a chunk. Larger than every position.
+const EMPTY: u32 = u32::MAX;
+
+/// Positions handled at once when a chunk is searched or shifts.
+const SHIFT_LANES: usize = 16;
 
 /// One sample, split into chunks so that a swap touches few positions.
 ///
-/// Chunk `c` holds `lens[c]` sorted positions from `c * stride` on. The last
-/// `SHIFT_LANES` slots of a stride are never used: shifts move whole blocks
-/// and may write a few meaningless values behind the chunk.
+/// Chunk `c` holds `lens[c]` sorted positions from `c * stride` on, followed by
+/// at least `SHIFT_LANES` slots of `EMPTY`. Searches and shifts work on whole
+/// blocks, so a typical chunk takes one step whatever its length.
 #[derive(Clone, Debug)]
 struct SampleChunks {
     stride: usize,
@@ -205,6 +237,7 @@ struct SampleChunks {
     /// Sum of the ranks of all positions.
     ns: i64,
     hash: u64,
+    witness: Witness,
 }
 
 impl SampleChunks {
@@ -215,14 +248,15 @@ impl SampleChunks {
             lens[layout.chunk_of[pos as usize] as usize] += 1;
         }
         // Leave room for growth. `insert` widens every chunk when one is full.
-        let stride = lens.iter().copied().max().unwrap_or(0) + 2 * SHIFT_LANES;
+        let stride = lens.iter().copied().max().unwrap_or(0) + 3 * SHIFT_LANES;
         let mut chunks = Self {
             stride,
-            positions: vec![0; stride * n_chunks],
+            positions: vec![EMPTY; stride * n_chunks],
             lens,
             sums: vec![0; n_chunks],
             ns: 0,
             hash: 0,
+            witness: Witness::NONE,
         };
         let mut rest = sample;
         for c in 0..n_chunks {
@@ -252,13 +286,33 @@ impl SampleChunks {
 
     /// Chunk and offset of the `index`-th smallest position.
     #[inline(always)]
-    fn locate(&self, mut index: usize) -> (usize, usize) {
-        let mut c = 0;
-        while index >= self.lens[c] {
-            index -= self.lens[c];
-            c += 1;
+    fn locate(&self, index: usize) -> (usize, usize) {
+        // Visit every chunk: the place to stop is random, so a branch on it
+        // costs more than the few extra additions.
+        let (mut c, mut first, mut end) = (0, 0, 0);
+        for &len in &self.lens {
+            end += len;
+            let behind = end <= index;
+            c += usize::from(behind);
+            first = if behind { end } else { first };
         }
-        (c, index)
+        (c, index - first)
+    }
+
+    /// Number of positions below `pos` in chunk `c`.
+    #[inline(always)]
+    fn count_below(&self, c: usize, pos: u32) -> usize {
+        let slots = &self.positions[c * self.stride..][..self.stride];
+        let mut below = 0;
+        let mut at = 0;
+        loop {
+            let block: &[u32; SHIFT_LANES] = slots[at..].first_chunk().unwrap();
+            below += block.iter().map(|&x| u32::from(x < pos)).sum::<u32>();
+            at += SHIFT_LANES;
+            if at >= self.lens[c] {
+                return below as usize;
+            }
+        }
     }
 
     #[inline(always)]
@@ -266,29 +320,35 @@ impl SampleChunks {
         let len = self.lens[c];
         let slots = &mut self.positions[c * self.stride..][..self.stride];
         let mut at = offset;
-        while at + 1 < len {
+        loop {
             let block: [u32; SHIFT_LANES] = *slots[at + 1..].first_chunk().unwrap();
             *slots[at..].first_chunk_mut().unwrap() = block;
             at += SHIFT_LANES;
+            if at >= len {
+                break;
+            }
         }
         self.lens[c] = len - 1;
     }
 
     #[inline(always)]
     fn insert(&mut self, c: usize, offset: usize, pos: u32) {
-        if self.lens[c] + SHIFT_LANES >= self.stride {
+        if self.lens[c] + 2 * SHIFT_LANES >= self.stride {
             self.widen();
         }
         let len = self.lens[c];
         let slots = &mut self.positions[c * self.stride..][..self.stride];
         let mut at = offset;
         let mut block: [u32; SHIFT_LANES] = *slots[at..].first_chunk().unwrap();
-        while at < len {
+        loop {
             // Read the next block before this one lands on its first slot.
-            let next = slots[at + SHIFT_LANES..].first_chunk().copied();
+            let next: [u32; SHIFT_LANES] = *slots[at + SHIFT_LANES..].first_chunk().unwrap();
             *slots[at + 1..].first_chunk_mut().unwrap() = block;
-            block = next.unwrap_or_default();
+            block = next;
             at += SHIFT_LANES;
+            if at >= len {
+                break;
+            }
         }
         slots[offset] = pos;
         self.lens[c] = len + 1;
@@ -297,7 +357,7 @@ impl SampleChunks {
     #[cold]
     fn widen(&mut self) {
         let stride = self.stride * 2;
-        let mut positions = vec![0; stride * self.lens.len()];
+        let mut positions = vec![EMPTY; stride * self.lens.len()];
         for c in 0..self.lens.len() {
             positions[c * stride..][..self.lens[c]].copy_from_slice(self.chunk(c));
         }
@@ -575,27 +635,6 @@ impl EsRulerCompat {
         let nk_diff = (n - k) as i64;
         let ranks = self.ranks.as_slice();
 
-        // A position whose prefix scored above the bound before. Its prefix
-        // is updated with every swap and usually still passes.
-        struct Witness {
-            pos: u32,
-            coef_ns: i64,
-            coef_const: i64,
-        }
-        impl Witness {
-            #[inline(always)]
-            fn swap(&mut self, removed: (u32, i64), added: (u32, i64)) {
-                if removed.0 < self.pos {
-                    self.coef_const += 1;
-                    self.coef_ns -= removed.1;
-                }
-                if added.0 < self.pos {
-                    self.coef_const -= 1;
-                    self.coef_ns += added.1;
-                }
-            }
-        }
-        let mut witness: Option<Witness> = None;
         let members = UniformRange::new(0, k - 1);
         let positions = UniformRange::new(0, n - 1);
 
@@ -607,9 +646,8 @@ impl EsRulerCompat {
 
             let new_pos = positions.draw(rng) as u32;
             let new_chunk = layout.chunk_of[new_pos as usize] as usize;
-            let chunk = sample.chunk(new_chunk);
-            let mut new_offset = chunk.iter().map(|&pos| usize::from(pos < new_pos)).sum();
-            if chunk.get(new_offset) == Some(&new_pos) {
+            let mut new_offset = sample.count_below(new_chunk, new_pos);
+            if sample.positions[new_chunk * sample.stride + new_offset] == new_pos {
                 moves += i32::from(new_pos == old_pos);
                 continue;
             }
@@ -625,16 +663,15 @@ impl EsRulerCompat {
             let new_part = (new_chunk, new_rank, self.gene_hashes[new_pos as usize]);
             sample.retotal(old_part, new_part);
 
-            witness = witness.filter(|w| w.pos != old_pos);
-            if let Some(w) = &mut witness {
-                w.swap((old_pos, old_rank), (new_pos, new_rank));
+            if sample.witness.pos == old_pos {
+                sample.witness = Witness::NONE;
             }
+            let witness = &mut sample.witness;
+            witness.swap((old_pos, old_rank), (new_pos, new_rank));
 
             let strictly = sample.hash <= bound.hash;
             let above_bound = BoundTest::new(sample.ns, nk_diff, bound.score, strictly);
-            if let Some(w) = &witness
-                && above_bound.passes(w.coef_ns, w.coef_const)
-            {
+            if above_bound.passes(sample.witness.coef_ns, sample.witness.coef_const) {
                 moves += 1;
                 continue;
             }
@@ -672,8 +709,8 @@ impl EsRulerCompat {
                 next = end;
             }
 
-            if found.is_some() {
-                witness = found;
+            if let Some(found) = found {
+                sample.witness = found;
                 moves += 1;
                 continue;
             }
@@ -682,10 +719,8 @@ impl EsRulerCompat {
             sample.remove(new_chunk, new_offset);
             sample.insert(old_chunk, old_offset, old_pos);
             sample.retotal(new_part, old_part);
-            witness = witness.filter(|w| w.pos != new_pos);
-            if let Some(w) = &mut witness {
-                w.swap((new_pos, new_rank), (old_pos, old_rank));
-            }
+            let witness = &mut sample.witness;
+            witness.swap((new_pos, new_rank), (old_pos, old_rank));
         }
 
         moves
@@ -734,7 +769,7 @@ mod compare_raw_tests {
                 match expected.binary_search(&pos) {
                     Err(at) if grow => {
                         let c = layout.chunk_of[pos as usize] as usize;
-                        let offset = chunks.chunk(c).partition_point(|&other| other < pos);
+                        let offset = chunks.count_below(c, pos);
                         chunks.insert(c, offset, pos);
                         expected.insert(at, pos);
                     }

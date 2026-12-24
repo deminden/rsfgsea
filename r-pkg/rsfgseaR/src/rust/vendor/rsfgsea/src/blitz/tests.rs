@@ -23,6 +23,46 @@ fn numpy_mt19937_permutation_matches_reference() {
 }
 
 #[test]
+fn repeated_addition_takes_the_same_steps() {
+    let mut rng = NumpyMt19937::new(4);
+    let mut uniform = || rng.standard_normals(1)[0].abs().min(1.0) as f32;
+    for round in 0..20_000 {
+        let count = (uniform() * 3_000.0) as usize;
+        // Powers of two make ties, the others are ordinary step sizes.
+        let step = match round % 4 {
+            0 => 2.0_f32.powi(-(round % 40)),
+            1 => uniform() * 1e-9,
+            _ => 1.0 / (2.0 + uniform() * 40_000.0),
+        };
+        for start in [0.0, uniform(), -uniform(), uniform() * 1e-4, 1.0, -0.5] {
+            for increment in [step, -step] {
+                let got = repeat_add_f32(start, increment, count);
+                let expected = repeat_add(start, increment, count);
+                assert_eq!(
+                    got.to_bits(),
+                    expected.to_bits(),
+                    "{start} {increment} {count}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn permutation_buffers_give_the_same_choices() {
+    let mut a = NumpyMt19937::new(9);
+    let mut b = NumpyMt19937::new(9);
+    let (mut values, mut partners) = (Vec::new(), Vec::new());
+    for n in (1..70).chain([127, 128, 129, 1000]) {
+        for k in [0, 1, n / 2, n] {
+            let expected = a.choice_without_replacement(n, k);
+            let got = b.choice_without_replacement_into(n as u32, k, &mut values, &mut partners);
+            assert!(got.iter().map(|&x| x as usize).eq(expected), "n={n} k={k}");
+        }
+    }
+}
+
+#[test]
 fn numpy_mt19937_standard_normals_match_reference() {
     let mut rng = NumpyMt19937::new(0);
     let observed = rng.standard_normals(10);
@@ -228,12 +268,14 @@ fn sorted_hit_anchor_es_matches_marker_reference_exactly() {
         vec![255, 7, 128, 1, 64, 9, 200],
         vec![13, 14, 15, 16, 17, 18, 19, 20],
         vec![101, 5, 230, 44, 177, 6, 88, 2, 199],
+        // Enough hits to be sorted by marks.
+        (0..80).map(|i| i * 90 % 257).collect(),
     ];
-    let mut sorted_hits = Vec::new();
+    let mut order = HitOrder::default();
     let mut marker = HitMarker::new(abs_scores.len());
     for hits in hit_sets {
         let hits_u32 = hits.iter().map(|&idx| idx as u32).collect::<Vec<_>>();
-        let observed = enrichment_score_for_hits(&abs_scores, &hits_u32, &mut sorted_hits);
+        let observed = enrichment_score_for_hits(&abs_scores, &hits_u32, &mut order);
         let expected = enrichment_score_for_hits_marker_reference(&abs_scores, &hits, &mut marker);
         assert_f64_bits("sorted-hit anchor ES", observed, expected);
     }
