@@ -58,3 +58,7 @@ scripts/publication/
 # Log files
 *.log
 logs/
+
+# Python distributions built in CI
+/wheelhouse/
+/sdist/
