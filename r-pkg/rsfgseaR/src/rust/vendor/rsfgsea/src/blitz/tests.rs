@@ -1,3 +1,9 @@
+use super::compat::*;
+use super::enrichment::*;
+use super::model::*;
+use super::signature::*;
+use super::smoothing::*;
+use super::tail::*;
 use super::*;
 use crate::io::{read_gmt, read_ranked_list};
 use serde::Deserialize;
@@ -39,6 +45,10 @@ fn numpy_mt19937_standard_normals_match_reference() {
 
 #[test]
 fn python_int_set_iteration_matches_reference_cases() {
+    let python_int_set_iteration_order = |values: &[usize]| {
+        let set = PythonIntSet::from_iter(values.iter().copied());
+        set.iter().copied().collect::<Vec<_>>()
+    };
     assert_eq!(python_int_set_iteration_order(&[2, 9]), vec![9, 2]);
     assert_eq!(
         python_int_set_iteration_order(&(105..120).collect::<Vec<_>>()),
@@ -63,7 +73,7 @@ fn python_string_hash_and_set_order_match_seed0_reference() {
         .map(str::to_string),
     );
     assert_eq!(
-        set.iter_values().cloned().collect::<Vec<_>>(),
+        set.iter().cloned().collect::<Vec<_>>(),
         [
             "g001", "g004", "g008", "g007", "g003", "g012", "g010", "g002", "g006", "g011", "g009",
             "g005",
@@ -170,7 +180,7 @@ fn optimized_enrichment_score_extrema_match_running_sum_reference() {
     let number_hits = hits.len();
     let number_miss = abs_scores.len().saturating_sub(number_hits);
     let hit_scores = hits.iter().map(|&idx| abs_scores[idx]).collect::<Vec<_>>();
-    let sum_hit_scores = numpy_hit_score_sum_f64(&hit_scores);
+    let sum_hit_scores = numpy_hit_score_sum(&hit_scores);
     let norm_hit = 1.0 / sum_hit_scores;
     let norm_no_hit = 1.0 / number_miss as f64;
     let mut running = Vec::new();
@@ -220,16 +230,12 @@ fn sorted_hit_anchor_es_matches_marker_reference_exactly() {
         vec![101, 5, 230, 44, 177, 6, 88, 2, 199],
     ];
     let mut sorted_hits = Vec::new();
-    let mut sorted_hits_u32 = Vec::new();
     let mut marker = HitMarker::new(abs_scores.len());
     for hits in hit_sets {
-        let observed = enrichment_score_for_hits(&abs_scores, &hits, &mut sorted_hits);
         let hits_u32 = hits.iter().map(|&idx| idx as u32).collect::<Vec<_>>();
-        let observed_u32 =
-            enrichment_score_for_hits_u32(&abs_scores, &hits_u32, &mut sorted_hits_u32);
+        let observed = enrichment_score_for_hits(&abs_scores, &hits_u32, &mut sorted_hits);
         let expected = enrichment_score_for_hits_marker_reference(&abs_scores, &hits, &mut marker);
         assert_f64_bits("sorted-hit anchor ES", observed, expected);
-        assert_f64_bits("u32 sorted-hit anchor ES", observed_u32, expected);
     }
 }
 
@@ -648,8 +654,7 @@ fn mpmath_gammacdf_matches_tail_trace_exact_bits() {
         .collect::<Vec<_>>();
     assert!(sampled.len() >= 10);
     for row in sampled {
-        let observed =
-            crate::blitz_mpmath::gammacdf(row.x, row.alpha, row.beta, row.deep_accuracy).unwrap();
+        let observed = mpmath::gammacdf(row.x, row.alpha, row.beta, row.deep_accuracy).unwrap();
         assert_f64_bits(
             &format!("{} gamma_prob", row.case),
             observed.cdf,
@@ -667,11 +672,11 @@ fn mpmath_gammacdf_matches_tail_trace_exact_bits() {
 fn blitz_tail_probability_matches_trace_exact_bits() {
     for row in read_tail_trace() {
         let branch = match row.branch.as_str() {
-            "pos" => crate::blitz_mpmath::TailBranch::Positive,
-            "neg" => crate::blitz_mpmath::TailBranch::Negative,
+            "pos" => mpmath::TailBranch::Positive,
+            "neg" => mpmath::TailBranch::Negative,
             other => panic!("unknown tail trace branch {other}"),
         };
-        let observed = crate::blitz_mpmath::tail_probability(
+        let observed = mpmath::tail_probability(
             branch,
             row.x,
             row.alpha,
@@ -705,8 +710,8 @@ fn blitz_tail_probability_matches_trace_exact_bits() {
         );
         assert_f64_bits(&format!("{} pval", row.case), observed.p_value, row.pval);
         let nes = match branch {
-            crate::blitz_mpmath::TailBranch::Positive => normal_isf(observed.prob_two_tailed),
-            crate::blitz_mpmath::TailBranch::Negative => {
+            mpmath::TailBranch::Positive => normal_isf(observed.prob_two_tailed),
+            mpmath::TailBranch::Negative => {
                 let mut nes = -normal_isf(observed.prob_two_tailed);
                 if nes == 0.0 {
                     nes = -0.0;

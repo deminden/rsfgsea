@@ -5,12 +5,11 @@ use crate::algo_support::{
 };
 use crate::core::{EnrichmentResult, Pathway, RankedList, ScoreType};
 use crate::fastgsea_compat::{
-    calc_gsea_stat_cumulative_batch_f64, calc_gsea_stat_cumulative_batch_f64_parallel,
-    calc_gsea_stat_cumulative_batch_f64_thread_invariant_parallel,
+    NullRequest, NullTally, simple_null_tallies, simple_null_tallies_per_chunk_streams,
 };
-use crate::multilevel::{MultilevelTail, run_multilevel_group};
+use crate::multilevel::run_multilevel_group;
 use crate::options::FgseaOptions;
-use crate::rng_compat::{RLecuyerCmrgSeedCompat, RMt19937SeedCompat, RSampleKind};
+use crate::rng_compat::{RLecuyerCmrgSeedCompat, RMt19937SeedCompat, RSampleKind, RUniform};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -194,12 +193,7 @@ pub fn run_fgsea(
         es: f64,
         obs_es: f64,
         peak_idx: usize,
-        n_le_es: usize,
-        n_ge_es: usize,
-        n_le_zero: usize,
-        n_ge_zero: usize,
-        le_zero_sum: f64,
-        ge_zero_sum: f64,
+        null: NullTally,
         nes: Option<f64>,
         p_value: f64,
         padj: Option<f64>,
@@ -245,12 +239,7 @@ pub fn run_fgsea(
                 es,
                 obs_es: es,
                 peak_idx,
-                n_le_es: 0,
-                n_ge_es: 0,
-                n_le_zero: 0,
-                n_ge_zero: 0,
-                le_zero_sum: 0.0,
-                ge_zero_sum: 0.0,
+                null: NullTally::default(),
                 nes: None,
                 p_value: f64::NAN,
                 padj: None,
@@ -291,68 +280,34 @@ pub fn run_fgsea(
                     selected.sort_unstable();
                     let (rand_es, _) =
                         calculate_es_fgsea(&simple_stats, &selected, n_total, score_type);
-                    if rand_es <= w.es {
-                        w.n_le_es += 1;
-                    }
-                    if rand_es >= w.es {
-                        w.n_ge_es += 1;
-                    }
-                    if rand_es <= 0.0 {
-                        w.n_le_zero += 1;
-                        w.le_zero_sum += rand_es;
-                    }
-                    if rand_es >= 0.0 {
-                        w.n_ge_zero += 1;
-                        w.ge_zero_sum += rand_es;
-                    }
+                    w.null.record(rand_es, w.es);
                 }
             }
         } else {
             let pathway_scores: Vec<f64> = work.iter().map(|w| w.es).collect();
-            let pathways_sizes: Vec<usize> = work.iter().map(|w| w.size).collect();
+            let pathway_sizes: Vec<usize> = work.iter().map(|w| w.size).collect();
             for (chunk_perm, chunk_seed) in simple_chunk_plan {
-                let use_parallel_batch = rayon::current_num_threads() > 1 && work.len() >= 128;
-                let counts = if use_parallel_batch && fast_nonexact_simple_enabled() {
-                    // Experimental optimization route for scaling studies. It splits
-                    // permutation work across workers, so it does not preserve fgsea/R
-                    // RNG parity and must remain opt-in for correctness-sensitive runs.
-                    calc_gsea_stat_cumulative_batch_f64_parallel(
-                        &simple_stats,
-                        1.0,
-                        &pathway_scores,
-                        &pathways_sizes,
-                        chunk_perm,
-                        chunk_seed,
-                        score_type,
-                    )
-                } else if use_parallel_batch {
-                    calc_gsea_stat_cumulative_batch_f64_thread_invariant_parallel(
-                        &simple_stats,
-                        1.0,
-                        &pathway_scores,
-                        &pathways_sizes,
-                        chunk_perm,
-                        chunk_seed,
-                        score_type,
-                    )
-                } else {
-                    calc_gsea_stat_cumulative_batch_f64(
-                        &simple_stats,
-                        1.0,
-                        &pathway_scores,
-                        &pathways_sizes,
-                        chunk_perm,
-                        chunk_seed,
-                        score_type,
-                    )
+                let request = NullRequest {
+                    stats: &simple_stats,
+                    gsea_param: 1.0,
+                    pathway_scores: &pathway_scores,
+                    pathway_sizes: &pathway_sizes,
+                    iterations: chunk_perm,
+                    seed: chunk_seed,
+                    score_type,
                 };
-                for (i, w) in work.iter_mut().enumerate() {
-                    w.n_le_es += counts.le_es[i];
-                    w.n_ge_es += counts.ge_es[i];
-                    w.n_le_zero += counts.le_zero[i];
-                    w.n_ge_zero += counts.ge_zero[i];
-                    w.le_zero_sum += counts.le_zero_sum[i];
-                    w.ge_zero_sum += counts.ge_zero_sum[i];
+                // The per-chunk streams do not match fgsea's draws, so they
+                // stay opt-in for scaling studies.
+                let tallies = if rayon::current_num_threads() > 1
+                    && work.len() >= 128
+                    && fast_nonexact_simple_enabled()
+                {
+                    simple_null_tallies_per_chunk_streams(&request)
+                } else {
+                    simple_null_tallies(&request)
+                };
+                for (w, tally) in work.iter_mut().zip(&tallies) {
+                    w.null.merge(tally);
                 }
             }
         }
@@ -364,13 +319,13 @@ pub fn run_fgsea(
     let mut mode_fraction_vec = vec![0usize; work.len()];
 
     for (wi, w) in work.iter_mut().enumerate() {
-        let le_zero_mean = if w.n_le_zero > 0 {
-            w.le_zero_sum / w.n_le_zero as f64
+        let le_zero_mean = if w.null.le_zero > 0 {
+            w.null.le_zero_sum / w.null.le_zero as f64
         } else {
             0.0
         };
-        let ge_zero_mean = if w.n_ge_zero > 0 {
-            w.ge_zero_sum / w.n_ge_zero as f64
+        let ge_zero_mean = if w.null.ge_zero > 0 {
+            w.null.ge_zero_sum / w.null.ge_zero as f64
         } else {
             0.0
         };
@@ -378,15 +333,20 @@ pub fn run_fgsea(
         w.nes = compute_nes(w.es, score_type, le_zero_mean, ge_zero_mean);
 
         if w.nes.is_some() {
-            let p_le = (w.n_le_es + 1) as f64 / (w.n_le_zero + 1) as f64;
-            let p_ge = (w.n_ge_es + 1) as f64 / (w.n_ge_zero + 1) as f64;
+            let p_le = (w.null.le_es + 1) as f64 / (w.null.le_zero + 1) as f64;
+            let p_ge = (w.null.ge_es + 1) as f64 / (w.null.ge_zero + 1) as f64;
             w.p_value = p_le.min(p_ge);
         }
 
         let n_more_extreme =
-            selected_tail_count(score_type, w.es, w.n_le_es as u64, w.n_ge_es as u64) as usize;
-        let mode_fraction =
-            mode_fraction_count(score_type, w.es, w.n_le_zero as u64, w.n_ge_zero as u64) as usize;
+            selected_tail_count(score_type, w.es, w.null.le_es as u64, w.null.ge_es as u64)
+                as usize;
+        let mode_fraction = mode_fraction_count(
+            score_type,
+            w.es,
+            w.null.le_zero as u64,
+            w.null.ge_zero as u64,
+        ) as usize;
 
         n_more_extreme_vec[wi] = n_more_extreme;
         mode_fraction_vec[wi] = mode_fraction;
@@ -462,11 +422,15 @@ pub fn run_fgsea(
             (idxs, ml)
         };
 
-        type MultilevelGroupResult = (Vec<usize>, Vec<MultilevelTail>);
+        type MultilevelGroupResult = (Vec<usize>, Vec<f64>);
         let multilevel_results: Vec<MultilevelGroupResult> =
             if rayon::current_num_threads() > 1 && multilevel_groups_vec.len() > 1 {
+                // Cost grows with set size. Handing out the largest groups first
+                // keeps one of them from running alone at the end.
                 multilevel_groups_vec
-                    .into_par_iter()
+                    .into_iter()
+                    .rev()
+                    .par_bridge()
                     .map(run_group)
                     .collect()
             } else {
@@ -475,17 +439,14 @@ pub fn run_fgsea(
 
         for (idxs, ml) in multilevel_results {
             for (local_i, &global_i) in idxs.iter().enumerate() {
-                let tail = ml[local_i];
                 let denom_prob = (mode_fraction_vec[global_i] + 1) as f64 / (n_perm + 1) as f64;
-                work[global_i].p_value = (tail.p_value / denom_prob).min(1.0);
+                work[global_i].p_value = (ml[local_i] / denom_prob).min(1.0);
                 if work[global_i].p_value < eps {
                     work[global_i].p_value = eps;
                     work[global_i].log2err = None;
-                } else if tail.is_cp_ge_half {
+                } else {
                     work[global_i].log2err =
                         Some(multilevel_error(work[global_i].p_value, sample_size));
-                } else {
-                    work[global_i].log2err = None;
                 }
             }
         }
