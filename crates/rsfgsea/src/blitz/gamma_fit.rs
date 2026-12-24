@@ -1,6 +1,6 @@
 //! Gamma maximum-likelihood fit matching `scipy.stats.gamma.fit(floc=0)`.
 
-use super::compat::{numpy_log_f32, numpy_pairwise_sum_f32};
+use super::compat::{numpy_log_f32, numpy_pairwise_sum};
 use super::tail::scipy_polevl;
 use anyhow::{Result, bail};
 
@@ -46,8 +46,8 @@ pub(super) fn fit_gamma_floc0_with_scratch(
         .log_f32
         .extend(scratch.clean_f32.iter().map(|v| numpy_log_f32(*v)));
     let n = scratch.clean_f32.len() as f32;
-    let mean = numpy_pairwise_sum_f32(&scratch.clean_f32) / n;
-    let mean_log = numpy_pairwise_sum_f32(&scratch.log_f32) / n;
+    let mean = numpy_pairwise_sum(&scratch.clean_f32) / n;
+    let mean_log = numpy_pairwise_sum(&scratch.log_f32) / n;
     let s = numpy_log_f32(mean) - mean_log;
     let estimate = (3.0_f32 - s + ((s - 3.0).powi(2) + 24.0 * s).sqrt()) / (12.0 * s);
     let alpha =

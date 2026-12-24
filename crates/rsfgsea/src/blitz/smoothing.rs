@@ -1,4 +1,4 @@
-use super::compat::numpy_pairwise_sum_f64;
+use super::compat::numpy_pairwise_sum;
 use core::range::Range;
 
 // LOWESS smooths noisy anchor fits into stable per-pathway-size model parameters.
@@ -95,7 +95,7 @@ pub(super) fn lowess(y: &[f64], x: &[f64], frac: f64) -> Vec<f64> {
                     nonzero_weights += 1;
                 }
             }
-            let sum_weights = numpy_pairwise_sum_f64(&weights[window]);
+            let sum_weights = numpy_pairwise_sum(&weights[window]);
 
             if nonzero_weights < 2 || sum_weights <= 0.0 {
                 fitted[i] = y[i];

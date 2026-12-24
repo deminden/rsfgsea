@@ -1,6 +1,6 @@
 //! Prepare the ranked signature and match pathways to it.
 
-use super::compat::{PythonIntSet, PythonStringSet, numpy_pairwise_sum_f64};
+use super::compat::{PythonIntSet, PythonStringSet, numpy_pairwise_sum};
 use crate::core::{Pathway, RankedList};
 use std::collections::{HashMap, HashSet};
 
@@ -45,7 +45,7 @@ pub(super) fn prepare_signature(ranks: &RankedList, center: bool) -> BlitzSignat
         }
     }
     if center && !scores.is_empty() {
-        let mean = numpy_pairwise_sum_f64(&scores) / scores.len() as f64;
+        let mean = numpy_pairwise_sum(&scores) / scores.len() as f64;
         for score in &mut scores {
             *score -= mean;
         }
@@ -76,9 +76,9 @@ pub(super) fn clean_pathways(
             // bit-for-bit comparable with the blitz reference implementation.
             let gene_set = PythonStringSet::from_iter(pathway.genes.iter().cloned());
             let genes = if gene_set.len() <= signature_genes.len() {
-                gene_set.intersection_new_set_order(&signature_genes)
+                gene_set.intersection(&signature_genes)
             } else {
-                signature_set_order.intersection_new_set_order(&gene_set.members())
+                signature_set_order.intersection(&gene_set.iter().cloned().collect())
             };
             let hit_indices = genes
                 .iter()
@@ -89,7 +89,7 @@ pub(super) fn clean_pathways(
             let leading_gene_set = PythonStringSet::from_iter(genes.iter().cloned());
             let leading_hits = PythonIntSet::from_iter(
                 leading_gene_set
-                    .iter_values()
+                    .iter()
                     .filter_map(|gene| signature.gene_to_idx.get(gene).copied()),
             );
             CleanedPathway {

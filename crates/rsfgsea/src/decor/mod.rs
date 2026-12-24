@@ -14,7 +14,7 @@ use crate::algo_support::{
 };
 use crate::core::{DecorOptions, EnrichmentResult, Pathway, RankedList};
 use crate::options::FgseaOptions;
-use crate::rng_compat::{RLecuyerCmrgSeedCompat, RSampleKind};
+use crate::rng_compat::{RLecuyerCmrgSeedCompat, RSampleKind, RUniform};
 use anyhow::Result;
 use rayon::prelude::*;
 use score::{
