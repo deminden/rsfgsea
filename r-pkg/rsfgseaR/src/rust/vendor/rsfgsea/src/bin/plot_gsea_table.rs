@@ -1,5 +1,9 @@
+#[path = "common/mod.rs"]
+mod common;
+
 use anyhow::{Result, bail};
-use clap::{Parser, ValueEnum};
+use clap::Parser;
+use common::keyword;
 use rsfgsea::prelude::*;
 use rsfgsea::resolve_rng_seed;
 use std::collections::HashMap;
@@ -49,8 +53,8 @@ struct Args {
     )]
     sample_size: usize,
 
-    #[arg(long = "scoreType", visible_alias = "score-type", value_enum, default_value_t = ScoreTypeArg::Std)]
-    score_type: ScoreTypeArg,
+    #[arg(long = "scoreType", visible_alias = "score-type", value_parser = keyword::<ScoreType>(), default_value_t = ScoreType::Std)]
+    score_type: ScoreType,
 
     #[arg(
         long = "gseaParam",
@@ -59,8 +63,8 @@ struct Args {
     )]
     gsea_param: f64,
 
-    #[arg(long, value_enum, default_value_t = CliMode::Fgsea)]
-    mode: CliMode,
+    #[arg(long, value_parser = keyword::<InterfaceMode>(), default_value_t = InterfaceMode::Fgsea)]
+    mode: InterfaceMode,
 
     #[arg(long, default_value_t = 0)]
     nproc: usize,
@@ -78,36 +82,27 @@ struct Args {
     transparent_background: bool,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-enum CliMode {
-    Fgsea,
-    Multilevel,
-    Simple,
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-enum ScoreTypeArg {
-    Std,
-    Pos,
-    Neg,
-}
-
-impl From<ScoreTypeArg> for ScoreType {
-    fn from(value: ScoreTypeArg) -> Self {
-        match value {
-            ScoreTypeArg::Std => ScoreType::Std,
-            ScoreTypeArg::Pos => ScoreType::Pos,
-            ScoreTypeArg::Neg => ScoreType::Neg,
-        }
-    }
-}
-
 fn main() -> Result<()> {
     let args = Args::parse();
     let seed = resolve_rng_seed(args.seed);
-    if args.sample_size == 0 {
-        bail!("--sampleSize must be greater than 0.");
+    if args.mode == InterfaceMode::Blitz {
+        bail!("--mode blitz is not supported here; use fgsea, multilevel or simple.");
     }
+    let request = GseaRequest {
+        mode: args.mode,
+        nproc: args.nproc,
+        n_perm_simple: args.n_perm_simple,
+        nperm: args.nperm,
+        seed: Some(seed),
+        min_size: Some(args.min_size),
+        max_size: args.max_size,
+        eps: args.eps,
+        score_type: args.score_type,
+        gsea_param: args.gsea_param,
+        sample_size: args.sample_size,
+        ..GseaRequest::default()
+    };
+    request.validate(Frontend::Cli)?;
     if args.gsea_param < 0.0 || !args.gsea_param.is_finite() {
         bail!("--gseaParam must be finite and >= 0.");
     }
@@ -135,54 +130,7 @@ fn main() -> Result<()> {
         })
         .collect::<Result<_>>()?;
 
-    let score_type: ScoreType = args.score_type.into();
-    let max_size = args
-        .max_size
-        .unwrap_or_else(|| ranks.len().saturating_sub(1));
-    let results = match args.mode {
-        CliMode::Fgsea => fgsea_with_sample_size(
-            &ranks,
-            &pathway_db.pathways,
-            args.nperm,
-            args.n_perm_simple,
-            Some(seed),
-            args.min_size,
-            max_size,
-            args.eps,
-            score_type,
-            args.gsea_param,
-            args.sample_size,
-        ),
-        CliMode::Multilevel => {
-            if args.nperm.is_some() {
-                bail!("--nperm is only valid with --mode fgsea or --mode simple.");
-            }
-            fgsea_multilevel_with_sample_size(
-                &ranks,
-                &pathway_db.pathways,
-                args.n_perm_simple,
-                Some(seed),
-                args.min_size,
-                max_size,
-                args.eps,
-                score_type,
-                args.gsea_param,
-                args.sample_size,
-            )
-        }
-        CliMode::Simple => fgsea_simple_with_sample_size(
-            &ranks,
-            &pathway_db.pathways,
-            args.nperm.unwrap_or(args.n_perm_simple),
-            Some(seed),
-            args.min_size,
-            max_size,
-            args.eps,
-            score_type,
-            args.gsea_param,
-            args.sample_size,
-        ),
-    };
+    let results = request.run(&ranks, &pathway_db.pathways, None)?;
 
     write_gsea_table_plot_png(
         &ranks,

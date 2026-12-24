@@ -360,3 +360,17 @@ def test_write_gsea_table_plot_png_py(tmp_path: Path) -> None:
     assert output_path.exists()
     data = output_path.read_bytes()
     assert data.startswith(b"\x89PNG")
+
+
+def test_tied_genes_keep_the_order_of_the_ranks(tmp_path: Path) -> None:
+    gmt_path = tmp_path / "ties.gmt"
+    first = [f"g{i}" for i in range(10)]
+    gmt_path.write_text("FIRST\tdesc\t" + "\t".join(first) + "\n", encoding="utf-8")
+    ranks = {f"g{i}": 1.0 for i in range(500)}
+
+    (row,) = rsfgseapy.run_gsea_py(
+        ranks=ranks, gmt_path=str(gmt_path), mode="simple", nperm=100, seed=1
+    )
+
+    assert row["es"] == 1.0
+    assert row["leading_edge"] == first

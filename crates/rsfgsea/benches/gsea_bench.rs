@@ -520,25 +520,31 @@ fn benchmark_decor_matrix(c: &mut Criterion) {
                 &options,
                 |b, options| {
                     b.iter(|| {
-                        fgsea_decor_simple_with_options(
+                        run_decor(
                             black_box(&matrix.workload.ranks),
                             black_box(&matrix.workload.pathways),
                             black_box(&matrix.cache),
                             black_box(options),
-                            black_box(n_perm),
-                            black_box(42),
-                            black_box(15),
-                            black_box(500),
-                            black_box(1e-10),
-                            black_box(ScoreType::Std),
-                            black_box(1.0),
-                            black_box(101),
+                            black_box(&bench_options(n_perm, false)),
+                            None,
                         )
                     })
                 },
             );
         }
         group.finish();
+    }
+}
+
+fn bench_options(n_perm: usize, multilevel: bool) -> FgseaOptions {
+    FgseaOptions {
+        n_perm,
+        multilevel,
+        seed: Some(42),
+        min_size: 15,
+        max_size: 500,
+        eps: 1e-10,
+        ..FgseaOptions::default()
     }
 }
 
@@ -559,17 +565,10 @@ fn benchmark_end_to_end(c: &mut Criterion) {
                 workload,
                 |b, workload| {
                     b.iter(|| {
-                        fgsea_multilevel_with_sample_size(
+                        run_fgsea(
                             black_box(&workload.ranks),
                             black_box(&workload.pathways),
-                            black_box(permutations),
-                            black_box(42),
-                            black_box(15),
-                            black_box(500),
-                            black_box(1e-10),
-                            black_box(ScoreType::Std),
-                            black_box(1.0),
-                            black_box(101),
+                            black_box(&bench_options(permutations, true)),
                         )
                     })
                 },
@@ -588,17 +587,10 @@ fn benchmark_end_to_end(c: &mut Criterion) {
                 workload,
                 |b, workload| {
                     b.iter(|| {
-                        fgsea_simple_with_sample_size(
+                        run_fgsea(
                             black_box(&workload.ranks),
                             black_box(&workload.pathways),
-                            black_box(permutations),
-                            black_box(42),
-                            black_box(15),
-                            black_box(500),
-                            black_box(1e-10),
-                            black_box(ScoreType::Std),
-                            black_box(1.0),
-                            black_box(101),
+                            black_box(&bench_options(permutations, false)),
                         )
                     })
                 },
@@ -617,19 +609,16 @@ fn benchmark_end_to_end(c: &mut Criterion) {
                 &(workload, cache),
                 |b, (workload, cache)| {
                     b.iter(|| {
-                        fgsea_decor_simple_with_sample_size(
+                        run_decor(
                             black_box(&workload.ranks),
                             black_box(&workload.pathways),
                             black_box(cache),
-                            black_box(23.0),
-                            black_box(permutations),
-                            black_box(42),
-                            black_box(15),
-                            black_box(500),
-                            black_box(1e-10),
-                            black_box(ScoreType::Std),
-                            black_box(1.0),
-                            black_box(101),
+                            black_box(&DecorOptions {
+                                alpha: 23.0,
+                                ..DecorOptions::default()
+                            }),
+                            black_box(&bench_options(permutations, false)),
+                            None,
                         )
                     })
                 },
@@ -648,18 +637,18 @@ fn benchmark_end_to_end(c: &mut Criterion) {
                 workload,
                 |b, workload| {
                     b.iter(|| {
-                        fgsea_with_sample_size(
+                        black_box(&GseaRequest {
+                            n_perm_simple: permutations,
+                            seed: Some(42),
+                            min_size: Some(15),
+                            max_size: Some(500),
+                            eps: 1e-10,
+                            ..GseaRequest::default()
+                        })
+                        .run(
                             black_box(&workload.ranks),
                             black_box(&workload.pathways),
-                            black_box(None),
-                            black_box(permutations),
-                            black_box(42),
-                            black_box(15),
-                            black_box(500),
-                            black_box(1e-10),
-                            black_box(ScoreType::Std),
-                            black_box(1.0),
-                            black_box(101),
+                            None,
                         )
                     })
                 },

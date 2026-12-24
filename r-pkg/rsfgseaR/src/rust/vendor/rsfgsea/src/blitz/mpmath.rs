@@ -1,5 +1,7 @@
 use anyhow::{Result, bail};
 use astro_float::{BigFloat, Consts, Radix, RoundingMode};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TailBranch {
@@ -348,29 +350,57 @@ fn ln_gamma_positive(hp: &mut Hp, alpha: f64) -> Result<BigFloat> {
             &half_ln_pi,
         );
     }
-    spouge_ln_gamma(hp, alpha, 80)
+    spouge_ln_gamma(hp, alpha)
 }
 
-fn spouge_ln_gamma(hp: &mut Hp, alpha: f64, a: u64) -> Result<BigFloat> {
-    let z_minus_one = hp.sub(&hp.bf_f64(alpha), &hp.one())?;
+const SPOUGE_TERMS: u64 = 80;
+
+/// Coefficients of Spouge's series, `c_0` first.
+///
+/// They depend only on the precision, and each one needs a log-factorial, so
+/// they are kept for the life of the process.
+fn spouge_coefficients(hp: &mut Hp) -> Result<Arc<Vec<BigFloat>>> {
+    type Key = (usize, bool);
+    static CACHE: Mutex<BTreeMap<Key, Arc<Vec<BigFloat>>>> = Mutex::new(BTreeMap::new());
+
+    let key = (hp.precision, hp.exact_precision);
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(coefficients) = cache.get(&key) {
+        return Ok(coefficients.clone());
+    }
+
     let pi = hp.pi()?;
     let two_pi = hp.mul(&hp.bf_u64(2), &pi)?;
     let c0 = two_pi.sqrt(hp.precision, RoundingMode::ToEven);
-    let mut sum = hp.checked(c0)?;
-    for k in 1..a {
-        let a_minus_k = hp.bf_u64(a - k);
+    let mut coefficients = vec![hp.checked(c0)?];
+    let mut ln_k_minus_one_fact = hp.zero();
+    for k in 1..SPOUGE_TERMS {
+        if k > 2 {
+            let ln_factor = hp.ln(&hp.bf_u64(k - 1))?;
+            ln_k_minus_one_fact = hp.add(&ln_k_minus_one_fact, &ln_factor)?;
+        }
+        let a_minus_k = hp.bf_u64(SPOUGE_TERMS - k);
         let exponent = hp.sub(&hp.bf_u64(k), &hp.half())?;
         let ln_a_minus_k = hp.ln(&a_minus_k)?;
         let power_log = hp.mul(&exponent, &ln_a_minus_k)?;
         let coeff_numerator_log = hp.add(&power_log, &a_minus_k)?;
-        let ln_k_minus_one_fact = ln_factorial(hp, k - 1)?;
         let coeff_log = hp.sub(&coeff_numerator_log, &ln_k_minus_one_fact)?;
-        let mut coeff = hp.exp(&coeff_log)?;
-        if k % 2 == 0 {
-            coeff = hp.neg(&coeff);
-        }
+        let coeff = hp.exp(&coeff_log)?;
+        coefficients.push(if k % 2 == 0 { hp.neg(&coeff) } else { coeff });
+    }
+    let coefficients = Arc::new(coefficients);
+    cache.insert(key, coefficients.clone());
+    Ok(coefficients)
+}
+
+fn spouge_ln_gamma(hp: &mut Hp, alpha: f64) -> Result<BigFloat> {
+    let a = SPOUGE_TERMS;
+    let z_minus_one = hp.sub(&hp.bf_f64(alpha), &hp.one())?;
+    let coefficients = spouge_coefficients(hp)?;
+    let mut sum = coefficients[0].clone();
+    for (k, coeff) in (1..).zip(&coefficients[1..]) {
         let denominator = hp.add(&z_minus_one, &hp.bf_u64(k))?;
-        let term = hp.div(&coeff, &denominator)?;
+        let term = hp.div(coeff, &denominator)?;
         sum = hp.add(&sum, &term)?;
     }
 

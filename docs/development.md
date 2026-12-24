@@ -7,6 +7,18 @@ Main crates:
 - `crates/rsfgsea`: core algorithms, public Rust API, and CLI binaries
 - `crates/rsfgseapy`: Python bindings
 
+Inside `crates/rsfgsea/src`:
+
+- `options.rs`, `bindings.rs`: `FgseaOptions` for library calls, and `GseaRequest`, the option checks
+  and mode dispatch shared by the CLI, Python, and R. Add new options here, not in one frontend.
+- `keyword.rs`: names and parsing of option values such as score types and presets
+- `algo.rs`, `fastgsea_compat.rs`: classic runs and their permutations
+- `multilevel.rs`, `esruler_compat.rs`: multilevel p-values
+- `rng_compat.rs`: random numbers that match fgsea, R, and NumPy
+- `decor/`, `blitz/`, `plot/`: one directory per track
+- `gpu/`, `gpu_algo.rs`: the optional hybrid GPU path
+- `legacy.rs`: deprecated functions with positional arguments; do not add to it
+
 Supporting directories:
 
 - `scripts/`: local data-prep and parity helpers
@@ -19,7 +31,18 @@ Supporting directories:
 R package maintenance:
 
 - `scripts/sync_r_vendor.sh`: refreshes the vendored Rust core used by `r-pkg/rsfgseaR`
+- `scripts/build_r_vendor_bundle.sh`: builds `vendor.tar.xz`, the offline Cargo bundle shipped in
+  the R source tarball; generated locally and in CI, never committed
 - `r-pkg/rsfgseaR/cleanup`: removes generated R package build artifacts before packaging/checks
+
+Toolchain:
+
+- `rust-toolchain.toml` and CI build with Rust 1.101.0
+- the R package on Windows is the exception and uses Rust 1.100.0, also in CI: Rust 1.101 and newer
+  need Binutils 2.44 there, and Rtools45 has 2.43. `tools/msrv.R` stops an install with that
+  combination, because the package would crash R.
+- the minimum supported version is 1.97.1, set as `rust-version` in the crates and in the R package's
+  `SystemRequirements`; check it with `cargo +1.97.1 check --workspace --all-targets`
 
 ## What To Keep Stable
 
@@ -38,6 +61,7 @@ From repo root:
 ```bash
 ./r-pkg/rsfgseaR/cleanup
 ./scripts/sync_r_vendor.sh
+./scripts/build_r_vendor_bundle.sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
@@ -87,6 +111,8 @@ Good changes usually:
 - preserve fgsea-compatible behavior
 - reduce duplicated logic instead of adding parallel implementations
 - keep library output free of unconditional `println!` noise
+- keep output byte-identical when the goal is speed: compare the TSV files of the old and the new
+  binary for all modes, score types, and thread counts, not only the test suite
 - add tests when parser behavior, routing, or statistical semantics change
 
 ## Where To Put New Documentation
@@ -109,5 +135,6 @@ For each release:
 1. bump crate and Python package versions consistently
 2. rerun the full required checks
 3. verify README and docs commands still match the current API
-4. verify any changed mode semantics are reflected in `docs/algorithms.md`
-5. verify script descriptions and reproducibility notes still point to the right files
+4. give `CHANGELOG.md` a section for the new version
+5. verify any changed mode semantics are reflected in `docs/algorithms.md`
+6. verify script descriptions and reproducibility notes still point to the right files

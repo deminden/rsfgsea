@@ -45,6 +45,8 @@ cd crates/rsfgseapy
 maturin develop --release
 ```
 
+Building from source needs Rust 1.97.1 or newer.
+
 ## Input Shape
 
 `ranks`
@@ -212,6 +214,14 @@ Practical rule:
 - for CPU/GPU or R/GPU comparisons, prefer `nPermSimple=100000` as a practical
   baseline; use `10000` only as a smoke tier and `1000000` for final
   tail/stress checks when runtime allows
+
+## Reproducible Results
+
+Set `seed=<int>` to get the same draws in every run, whatever `nproc` is.
+
+Genes with exactly equal scores keep the order in which `ranks` lists them, as in the CLI and the R
+package. Releases up to 0.4.0 order them at random in each process, so break
+ties before the call there.
 
 ## Returned Results
 

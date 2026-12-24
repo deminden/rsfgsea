@@ -297,7 +297,7 @@ fn decor_cli_rejects_preset_and_stringency_together() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "use either --decor-preset or --decor-stringency, not both",
+            "Use either --decor-preset or --decor-stringency, not both",
         ));
 }
 

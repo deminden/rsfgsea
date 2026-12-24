@@ -11,15 +11,8 @@ What it focuses on:
 - deterministic parity-focused CPU path
 - optional hybrid GPU acceleration for large simple-stage screening
 
-Headline results from the main project benchmarks:
-
-- local representative Criterion benchmark, simple: `2.282 s` for 10k genes, 1k pathways, 10k permutations
-- local representative Criterion benchmark, multilevel: `3.438 s` for 10k genes, 1k pathways, `nPermSimple=1000`
-- multilevel, small workload, 1 worker: `2 ms` vs R `42 ms` (`21.0x` faster)
-- multilevel, large workload, 16 workers: `105 ms` vs R `977 ms` (`9.3x` faster)
-- simple, small workload, 1 worker: `720 ms` vs R `2597 ms` (`3.6x` faster)
-- simple, large workload, 16 workers: `674 ms` vs R `798 ms` (`1.18x` faster)
-- real muscle-comparison validation workload: `81 MB` peak RSS vs R `329 MB` peak RSS (`4.1x` lower)
+Benchmark results, with their workloads and hardware, are in the
+[Reproducibility Guide](https://github.com/deminden/rsfgsea/blob/main/docs/reproducibility.md).
 
 Run the local optimization benchmark with:
 
@@ -39,7 +32,7 @@ Library:
 
 ```toml
 [dependencies]
-rsfgsea = "0.4.0"
+rsfgsea = "0.5.0"
 ```
 
 CLI:
@@ -48,7 +41,13 @@ CLI:
 cargo install rsfgsea
 ```
 
+Building needs Rust 1.97.1 or newer.
+
 ## Minimal Rust Example
+
+The `FgseaOptions` interface below is new in 0.5.0. The older functions with positional
+arguments still work but are deprecated. See the
+[changelog](https://github.com/deminden/rsfgsea/blob/main/CHANGELOG.md) for how they map.
 
 ```rust
 use rsfgsea::prelude::*;
@@ -66,18 +65,11 @@ let pathways = vec![
     },
 ];
 
-let results = fgsea(
-    &ranks,
-    &pathways,
-    None,
-    1000,
-    42,
-    1,
-    ranks.len() - 1,
-    1e-50,
-    ScoreType::Std,
-    1.0,
-);
+let options = FgseaOptions {
+    seed: Some(42),
+    ..FgseaOptions::default()
+};
+let results = run_fgsea(&ranks, &pathways, &options);
 
 println!("{}", results[0].pathway_name);
 ```

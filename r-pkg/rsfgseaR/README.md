@@ -14,6 +14,18 @@ Current public entrypoints:
 - `readRanks()` for ranked-list files
 - `gmtPathways()` / `writeGmtPathways()` for GMT conversion
 
+Installation from a repository checkout:
+
+```bash
+R CMD INSTALL r-pkg/rsfgseaR
+```
+
+This needs Rust 1.97.1 or newer and downloads the Rust dependencies. The source tarball attached to
+each GitHub release bundles them, so it also installs offline.
+
+On Windows, use Rust 1.97.1 to 1.100.0: Rtools45 cannot link newer versions correctly. In a checkout,
+set the environment variable `RUSTUP_TOOLCHAIN=1.100.0` to override the pinned toolchain.
+
 GPU note:
 
 - default builds are CPU-only to keep the package CRAN-friendly

@@ -8,3 +8,4 @@ src/*.a
 src/symbols.rds
 src/.cargo
 src/rust/target
+src/rust/vendor.tar.xz

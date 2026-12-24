@@ -1,9 +1,8 @@
-#![allow(dead_code)]
-#![allow(unused_assignments)]
+//! Port of fgsea's EsRuler: multilevel splitting Monte Carlo for small p-values.
+
 #![allow(clippy::needless_range_loop)]
 
-use crate::rng_compat::{Mt19937Compat, combination, uid_wrapper};
-use special::Gamma;
+use crate::rng_compat::{Mt19937Compat, UniformRange, combination, uid_wrapper};
 
 pub fn beta_mean_log(a: usize, b: usize) -> f64 {
     if a > b {
@@ -16,12 +15,6 @@ pub fn beta_mean_log(a: usize, b: usize) -> f64 {
     s
 }
 
-pub fn multilevel_error_level(level: usize, sample_size: usize) -> f64 {
-    let single_level_error =
-        (((sample_size + 1) as f64) / 2.0).trigamma() - ((sample_size + 1) as f64).trigamma();
-    ((level as f64) * single_level_error).sqrt() / 2.0_f64.ln()
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Score {
     pub ns: i64,
@@ -31,90 +24,20 @@ pub struct Score {
 }
 
 impl Score {
-    pub fn get_double(self) -> f64 {
-        (self.coef_ns as f64 / self.ns as f64) - (self.coef_const as f64 / self.diff as f64)
-    }
-
-    pub fn numerator(self) -> i128 {
-        self.coef_ns as i128 * self.diff as i128 - self.coef_const as i128 * self.ns as i128
-    }
-
     pub fn compare_raw(self, other: Self) -> i128 {
-        // Try the common small-value case in i64, then fall back to the exact
-        // i128 formula used for large or adversarial values.
-        let s_ns = self.ns;
-        let s_cns = self.coef_ns;
-        let s_diff = self.diff;
-        let s_cc = self.coef_const;
-        let o_ns = other.ns;
-        let o_cns = other.coef_ns;
-        let o_cc = other.coef_const;
-
-        let fast = (|| {
-            let delta_cc = o_cc.checked_sub(s_cc)?;
-            let t1 = s_cns.checked_mul(s_diff)?;
-            let t2 = s_ns.checked_mul(delta_cc)?;
-            let p1 = t1.checked_add(t2)?;
-            let q1 = s_ns.checked_mul(s_diff)?;
-            let t3 = p1.checked_mul(o_ns)?;
-            let t4 = o_cns.checked_mul(q1)?;
-            t3.checked_sub(t4)
-        })();
-
-        if let Some(res) = fast {
-            return res as i128;
-        }
-
-        // Slow path: i128 arithmetic for large inputs
-        let s_ns = s_ns as i128;
-        let s_cns = s_cns as i128;
-        let s_diff = s_diff as i128;
-        let s_cc = s_cc as i128;
-        let o_ns = o_ns as i128;
-        let o_cns = o_cns as i128;
-        let o_cc = o_cc as i128;
-        let p1 = s_cns * s_diff + s_ns * (o_cc - s_cc);
+        let (s_ns, s_diff) = (self.ns as i128, self.diff as i128);
+        let gaps = other.coef_const as i128 - self.coef_const as i128;
+        let p1 = self.coef_ns as i128 * s_diff + s_ns * gaps;
         let q1 = s_ns * s_diff;
-        let p2 = o_cns;
-        let q2 = o_ns;
-        p1 * q2 - p2 * q1
+        p1 * other.ns as i128 - other.coef_ns as i128 * q1
     }
 
     pub fn lt_cpp(self, other: Self) -> bool {
         self.compare_raw(other) < 0
     }
 
-    pub fn le_cpp(self, other: Self) -> bool {
-        self.compare_raw(other) <= 0
-    }
-
-    pub fn gt_cpp(self, other: Self) -> bool {
-        self.compare_raw(other) > 0
-    }
-
-    pub fn ge_cpp(self, other: Self) -> bool {
-        self.compare_raw(other) >= 0
-    }
-
     pub fn max_ns() -> i64 {
         1_i64 << 30
-    }
-
-    pub fn abs(self) -> Self {
-        if self >= -self { self } else { -self }
-    }
-}
-
-impl std::ops::Neg for Score {
-    type Output = Self;
-
-    fn neg(self) -> Self::Output {
-        Self {
-            ns: self.ns,
-            coef_ns: -self.coef_ns,
-            diff: self.diff,
-            coef_const: -self.coef_const,
-        }
     }
 }
 
@@ -158,71 +81,84 @@ impl Gsea {
     }
 
     pub fn cmp_cpp(self, other: Self) -> std::cmp::Ordering {
-        if self.lt_cpp(other) {
-            std::cmp::Ordering::Less
-        } else if other.lt_cpp(self) {
-            std::cmp::Ordering::Greater
+        self.score
+            .cmp(&other.score)
+            .then(self.hash.cmp(&other.hash))
+    }
+}
+
+/// Score the peak above zero of a sample, and tell whether its enrichment
+/// score, the largest deviation in either direction, is non-negative.
+fn score_sample(ranks: &[i64], sample: &[u32]) -> (Score, bool) {
+    let diff = (ranks.len() - sample.len()) as i64;
+    let ns: i64 = sample.iter().map(|&pos| ranks[pos as usize]).sum();
+    let mut peak = Score {
+        ns,
+        coef_ns: 0,
+        diff,
+        coef_const: 0,
+    };
+    // Every prefix shares `ns` and `diff`, so its integer numerator
+    // `coef_ns * diff - ns * coef_const` orders the scores exactly.
+    let mut highest = 0_i64;
+    let mut deviation = 0_i64;
+    let mut coef_ns = 0_i64;
+    for (i, &pos) in sample.iter().enumerate() {
+        let misses = i64::from(pos) - i as i64;
+        let before = coef_ns * diff - ns * misses;
+        coef_ns += ranks[pos as usize];
+        let running = coef_ns * diff - ns * misses;
+        for value in [before, running] {
+            if value.abs() > deviation.abs() {
+                deviation = value;
+            }
+        }
+        if running > highest {
+            highest = running;
+            peak.coef_ns = coef_ns;
+            peak.coef_const = misses;
+        }
+    }
+    (peak, deviation >= 0)
+}
+
+/// The test `score > bound` (or `>=`) for scores that share `ns` and `diff`.
+///
+/// Comparing two scores needs products of four integers. With `ns` and `diff`
+/// fixed, all of it but `coef_ns * diff - ns * coef_const` folds into one
+/// integer limit, so each further score costs two multiplications.
+#[derive(Clone, Copy)]
+struct BoundTest {
+    ns: i64,
+    diff: i64,
+    limit: i64,
+}
+
+impl BoundTest {
+    /// `prepare()` scales ranks to a sum near 2^30, so with fewer than 2^31
+    /// genes every product here fits in an `i64`.
+    #[inline(always)]
+    fn new(ns: i64, diff: i64, bound: Score, strictly: bool) -> Self {
+        debug_assert!(ns >= 0 && bound.ns >= 0 && bound.coef_ns >= 0);
+        debug_assert!(ns < 1 << 31 && diff < 1 << 31 && bound.ns < 1 << 31);
+        let limit = if bound.ns == 0 {
+            // Every score compares equal to a bound without weight.
+            if strictly { i64::MAX } else { i64::MIN }
         } else {
-            std::cmp::Ordering::Equal
-        }
-    }
-}
-
-pub fn calc_es(ranks: &[i64], p: &[usize], ns_opt: Option<i64>) -> Score {
-    let n = ranks.len() as i64;
-    let k = p.len() as i64;
-    let ns = ns_opt.unwrap_or_else(|| p.iter().map(|&pos| ranks[pos]).sum());
-
-    let mut res = Score {
-        ns,
-        coef_ns: 0,
-        diff: n - k,
-        coef_const: 0,
-    };
-    let mut cur = res;
-    let mut last = -1_i64;
-
-    for &pos_u in p {
-        let pos = pos_u as i64;
-        cur.coef_const += pos - last - 1;
-        if res.abs() < cur.abs() {
-            res = cur;
-        }
-        cur.coef_ns += ranks[pos_u];
-        if res.abs() < cur.abs() {
-            res = cur;
-        }
-        last = pos;
+            let (bound_ns, bound_coef) = (bound.ns as u64, bound.coef_ns as u64);
+            let scaled = (ns * diff) as u64;
+            let rest = scaled % bound_ns * bound_coef;
+            let floor = (scaled / bound_ns * bound_coef + rest / bound_ns) as i64;
+            let on_bound_passes = !strictly && rest.is_multiple_of(bound_ns);
+            floor - i64::from(on_bound_passes) - ns * bound.coef_const
+        };
+        Self { ns, diff, limit }
     }
 
-    res
-}
-
-pub fn calc_positive_es(ranks: &[i64], p: &[usize], ns_opt: Option<i64>) -> Score {
-    let n = ranks.len() as i64;
-    let k = p.len() as i64;
-    let ns = ns_opt.unwrap_or_else(|| p.iter().map(|&pos| ranks[pos]).sum());
-
-    let mut res = Score {
-        ns,
-        coef_ns: 0,
-        diff: n - k,
-        coef_const: 0,
-    };
-    let mut cur = res;
-    let mut last = -1_i64;
-
-    for &pos_u in p {
-        let pos = pos_u as i64;
-        cur.coef_ns += ranks[pos_u];
-        cur.coef_const += pos - last - 1;
-        if cur > res {
-            res = cur;
-        }
-        last = pos;
+    #[inline(always)]
+    fn passes(self, coef_ns: i64, coef_const: i64) -> bool {
+        coef_ns * self.diff - self.ns * coef_const > self.limit
     }
-
-    res
 }
 
 #[derive(Clone, Debug)]
@@ -232,92 +168,251 @@ struct Level {
     bound: Gsea,
 }
 
-#[derive(Clone, Debug)]
-struct SampleChunks {
-    chunk_sum: Vec<i64>,
-    chunks: Vec<Vec<usize>>,
+/// Where each chunk of a sorted sample ends, shared by all samples of a level.
+#[derive(Clone, Debug, Default)]
+struct ChunkLayout {
+    /// First position after each chunk.
+    ends: Vec<u32>,
+    /// Chunk of every position.
+    chunk_of: Vec<u16>,
 }
 
-impl SampleChunks {
-    fn new(chunks_number: usize) -> Self {
-        Self {
-            chunk_sum: vec![0; chunks_number],
-            chunks: vec![Vec::new(); chunks_number],
+impl ChunkLayout {
+    fn new(ends: Vec<u32>) -> Self {
+        let mut chunk_of = Vec::with_capacity(ends.last().map_or(0, |&end| end as usize));
+        for (chunk, &end) in ends.iter().enumerate() {
+            // Equal medians leave chunks empty, so `end` may be behind already.
+            chunk_of.resize(chunk_of.len().max(end as usize), chunk as u16);
         }
+        Self { ends, chunk_of }
     }
 }
 
+/// A position whose prefix scored above the bound before.
+///
+/// Its prefix is updated with every swap and usually still passes, which
+/// settles a proposal without a scan.
 #[derive(Clone, Copy, Debug)]
-struct PerturbateResult {
-    moves: i32,
-    iters: i32,
+struct Witness {
+    pos: u32,
+    coef_ns: i64,
+    coef_const: i64,
+}
+
+impl Witness {
+    /// Stands for no witness. So many misses keep it below any bound.
+    const NONE: Self = Self {
+        pos: EMPTY,
+        coef_ns: 0,
+        coef_const: 1 << 31,
+    };
+
+    /// Follow a swap. Written without branches, as their outcome is random.
+    #[inline(always)]
+    fn swap(&mut self, removed: (u32, i64), added: (u32, i64)) {
+        let loses = i64::from(removed.0 < self.pos);
+        let gains = i64::from(added.0 < self.pos);
+        self.coef_const += loses - gains;
+        self.coef_ns += (added.1 & -gains) - (removed.1 & -loses);
+    }
+}
+
+/// Fills the slots behind a chunk. Larger than every position.
+const EMPTY: u32 = u32::MAX;
+
+/// Positions handled at once when a chunk is searched or shifts.
+const SHIFT_LANES: usize = 16;
+
+/// One sample, split into chunks so that a swap touches few positions.
+///
+/// Chunk `c` holds `lens[c]` sorted positions from `c * stride` on, followed by
+/// at least `SHIFT_LANES` slots of `EMPTY`. Searches and shifts work on whole
+/// blocks, so a typical chunk takes one step whatever its length.
+#[derive(Clone, Debug)]
+struct SampleChunks {
+    stride: usize,
+    positions: Vec<u32>,
+    lens: Vec<usize>,
+    sums: Vec<i64>,
+    /// Sum of the ranks of all positions.
+    ns: i64,
+    hash: u64,
+    witness: Witness,
+}
+
+impl SampleChunks {
+    fn new(sample: &[u32], layout: &ChunkLayout, ranks: &[i64], hashes: &[u64]) -> Self {
+        let n_chunks = layout.ends.len();
+        let mut lens = vec![0usize; n_chunks];
+        for &pos in sample {
+            lens[layout.chunk_of[pos as usize] as usize] += 1;
+        }
+        // Leave room for growth. `insert` widens every chunk when one is full.
+        let stride = lens.iter().copied().max().unwrap_or(0) + 3 * SHIFT_LANES;
+        let mut chunks = Self {
+            stride,
+            positions: vec![EMPTY; stride * n_chunks],
+            lens,
+            sums: vec![0; n_chunks],
+            ns: 0,
+            hash: 0,
+            witness: Witness::NONE,
+        };
+        let mut rest = sample;
+        for c in 0..n_chunks {
+            let (chunk, tail) = rest.split_at(chunks.lens[c]);
+            chunks.positions[c * stride..][..chunk.len()].copy_from_slice(chunk);
+            rest = tail;
+            for &pos in chunk {
+                chunks.sums[c] += ranks[pos as usize];
+                chunks.hash ^= hashes[pos as usize];
+            }
+            chunks.ns += chunks.sums[c];
+        }
+        chunks
+    }
+
+    #[inline(always)]
+    fn chunk(&self, c: usize) -> &[u32] {
+        &self.positions[c * self.stride..][..self.lens[c]]
+    }
+
+    fn write_sample(&self, sample: &mut Vec<u32>) {
+        sample.clear();
+        for c in 0..self.lens.len() {
+            sample.extend_from_slice(self.chunk(c));
+        }
+    }
+
+    /// Chunk and offset of the `index`-th smallest position.
+    #[inline(always)]
+    fn locate(&self, index: usize) -> (usize, usize) {
+        // Visit every chunk: the place to stop is random, so a branch on it
+        // costs more than the few extra additions.
+        let (mut c, mut first, mut end) = (0, 0, 0);
+        for &len in &self.lens {
+            end += len;
+            let behind = end <= index;
+            c += usize::from(behind);
+            first = if behind { end } else { first };
+        }
+        (c, index - first)
+    }
+
+    /// Number of positions below `pos` in chunk `c`.
+    #[inline(always)]
+    fn count_below(&self, c: usize, pos: u32) -> usize {
+        let slots = &self.positions[c * self.stride..][..self.stride];
+        let mut below = 0;
+        let mut at = 0;
+        loop {
+            let block: &[u32; SHIFT_LANES] = slots[at..].first_chunk().unwrap();
+            below += block.iter().map(|&x| u32::from(x < pos)).sum::<u32>();
+            at += SHIFT_LANES;
+            if at >= self.lens[c] {
+                return below as usize;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn remove(&mut self, c: usize, offset: usize) {
+        let len = self.lens[c];
+        let slots = &mut self.positions[c * self.stride..][..self.stride];
+        let mut at = offset;
+        loop {
+            let block: [u32; SHIFT_LANES] = *slots[at + 1..].first_chunk().unwrap();
+            *slots[at..].first_chunk_mut().unwrap() = block;
+            at += SHIFT_LANES;
+            if at >= len {
+                break;
+            }
+        }
+        self.lens[c] = len - 1;
+    }
+
+    #[inline(always)]
+    fn insert(&mut self, c: usize, offset: usize, pos: u32) {
+        if self.lens[c] + 2 * SHIFT_LANES >= self.stride {
+            self.widen();
+        }
+        let len = self.lens[c];
+        let slots = &mut self.positions[c * self.stride..][..self.stride];
+        let mut at = offset;
+        let mut block: [u32; SHIFT_LANES] = *slots[at..].first_chunk().unwrap();
+        loop {
+            // Read the next block before this one lands on its first slot.
+            let next: [u32; SHIFT_LANES] = *slots[at + SHIFT_LANES..].first_chunk().unwrap();
+            *slots[at + 1..].first_chunk_mut().unwrap() = block;
+            block = next;
+            at += SHIFT_LANES;
+            if at >= len {
+                break;
+            }
+        }
+        slots[offset] = pos;
+        self.lens[c] = len + 1;
+    }
+
+    #[cold]
+    fn widen(&mut self) {
+        let stride = self.stride * 2;
+        let mut positions = vec![EMPTY; stride * self.lens.len()];
+        for c in 0..self.lens.len() {
+            positions[c * stride..][..self.lens[c]].copy_from_slice(self.chunk(c));
+        }
+        self.stride = stride;
+        self.positions = positions;
+    }
+
+    /// Apply a swap to the running totals.
+    #[inline(always)]
+    fn retotal(&mut self, from: (usize, i64, u64), to: (usize, i64, u64)) {
+        self.sums[from.0] -= from.1;
+        self.sums[to.0] += to.1;
+        self.ns += to.1 - from.1;
+        self.hash ^= from.2 ^ to.2;
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct EsRulerCompat {
-    log_status: bool,
     ranks: Vec<i64>,
     gene_hashes: Vec<u64>,
     sample_size: usize,
     pathway_size: usize,
     moves_scale: f64,
-    incorrect_ruler: bool,
-    current_samples: Vec<Vec<usize>>,
-    old_samples_start: usize,
+    current_samples: Vec<Vec<u32>>,
     levels: Vec<Level>,
-    chunk_last_element: Vec<usize>,
-    chunks_number: usize,
 }
 
 impl EsRulerCompat {
-    pub fn new(
-        ranks: Vec<i64>,
-        sample_size: usize,
-        pathway_size: usize,
-        moves_scale: f64,
-        log_status: bool,
-    ) -> Self {
+    pub fn new(ranks: Vec<i64>, sample_size: usize, pathway_size: usize, moves_scale: f64) -> Self {
         Self {
-            log_status,
             gene_hashes: vec![0; ranks.len()],
             ranks,
             sample_size,
             pathway_size,
             moves_scale,
-            incorrect_ruler: false,
             current_samples: vec![Vec::new(); sample_size],
-            old_samples_start: 0,
             levels: Vec::new(),
-            chunk_last_element: Vec::new(),
-            chunks_number: 0,
         }
     }
 
-    fn calc_hash(&self, sample: &[usize]) -> u64 {
+    fn calc_hash(&self, sample: &[u32]) -> u64 {
         let mut res = 0_u64;
         for &i in sample {
-            res ^= self.gene_hashes[i];
+            res ^= self.gene_hashes[i as usize];
         }
         res
     }
 
-    fn resample_genesets(&mut self, rng: &mut Mt19937Compat) -> bool {
+    fn resample_genesets(&mut self, rng: &mut Mt19937Compat) {
         let mut stats: Vec<(Gsea, bool, usize)> = Vec::with_capacity(self.sample_size);
-        for sample_id in 0..self.sample_size {
-            let sample_es_pos =
-                calc_positive_es(&self.ranks, &self.current_samples[sample_id], None);
-            let sample_hash = self.calc_hash(&self.current_samples[sample_id]);
-            // Match fgsea C++ exactly: positivity flag comes from calcES().getNumerator() >= 0.
-            let sample_es = calc_es(&self.ranks, &self.current_samples[sample_id], None);
-            let sample_is_positive = sample_es.numerator() >= 0;
-            stats.push((
-                Gsea {
-                    score: sample_es_pos,
-                    hash: sample_hash,
-                },
-                sample_is_positive,
-                sample_id,
-            ));
+        for (sample_id, sample) in self.current_samples.iter().enumerate() {
+            let (score, is_positive) = score_sample(&self.ranks, sample);
+            let hash = self.calc_hash(sample);
+            stats.push((Gsea { score, hash }, is_positive, sample_id));
         }
         stats.sort_by(|a, b| {
             a.0.cmp_cpp(b.0)
@@ -343,35 +438,27 @@ impl EsRulerCompat {
         }
 
         if start_from == self.sample_size {
-            return true;
+            return;
         }
 
-        let mut level = Level {
-            low_scores: Vec::new(),
-            high_scores: Vec::new(),
+        let scores = |stats: &[(Gsea, bool, usize)]| stats.iter().map(|s| (s.0, s.1)).collect();
+        self.levels.push(Level {
+            low_scores: scores(&stats[..start_from]),
+            high_scores: scores(&stats[start_from..]),
             bound: stats[start_from - 1].0,
-        };
+        });
 
-        for s in stats.iter().take(start_from) {
-            level.low_scores.push((s.0, s.1));
+        // Replace the low samples by copies of random high ones.
+        let mut old = std::mem::take(&mut self.current_samples);
+        for low in 0..start_from {
+            let high = uid_wrapper(0, self.sample_size - start_from - 1, rng) + start_from;
+            let mut copy = std::mem::take(&mut old[stats[low].2]);
+            copy.clone_from(&old[stats[high].2]);
+            self.current_samples.push(copy);
         }
-        for s in stats.iter().skip(start_from) {
-            level.high_scores.push((s.0, s.1));
+        for s in &stats[start_from..] {
+            self.current_samples.push(std::mem::take(&mut old[s.2]));
         }
-        self.levels.push(level);
-
-        let mut new_sets: Vec<Vec<usize>> = Vec::with_capacity(self.sample_size);
-        for _ in 0..start_from {
-            let ind = uid_wrapper(0, self.sample_size - start_from - 1, rng) + start_from;
-            new_sets.push(self.current_samples[stats[ind].2].clone());
-        }
-        for s in stats.iter().skip(start_from) {
-            new_sets.push(self.current_samples[s.2].clone());
-        }
-
-        self.old_samples_start = start_from;
-        self.current_samples = new_sets;
-        true
     }
 
     pub fn extend(&mut self, es_double: f64, seed: u64, eps: f64) {
@@ -386,17 +473,12 @@ impl EsRulerCompat {
         for sample_id in 0..self.sample_size {
             let mut s = combination(0, self.ranks.len() - 1, self.pathway_size, &mut rng);
             s.sort_unstable();
-            self.current_samples[sample_id] = s;
+            self.current_samples[sample_id] = s.into_iter().map(|pos| pos as u32).collect();
         }
 
-        if !self.resample_genesets(&mut rng) {
-            self.incorrect_ruler = true;
-            return;
-        }
+        self.resample_genesets(&mut rng);
 
-        self.chunks_number = ((self.pathway_size as f64).sqrt() as usize).max(1);
-        self.chunk_last_element = vec![0usize; self.chunks_number];
-        self.chunk_last_element[self.chunks_number - 1] = self.ranks.len();
+        let n_chunks = ((k as f64).sqrt() as usize).max(1);
 
         let need_es = Score {
             ns: Score::max_ns(),
@@ -406,7 +488,6 @@ impl EsRulerCompat {
         };
 
         let mut adj_log_pval = 0.0;
-        let mut level_num = 1usize;
 
         while self
             .levels
@@ -420,34 +501,24 @@ impl EsRulerCompat {
                 break;
             }
 
-            let mut median_buf = vec![0usize; self.sample_size];
-            for i in 0..(self.chunks_number - 1) {
-                let pos = (0..=i)
-                    .map(|j| (self.pathway_size + j) / self.chunks_number)
-                    .sum::<usize>();
-                for j in 0..self.sample_size {
-                    median_buf[j] = self.current_samples[j][pos];
+            // Chunks end at the median position of evenly spaced sample members.
+            let mut ends = vec![n as u32; n_chunks];
+            let mut median_buf = vec![0u32; self.sample_size];
+            let mut member = 0;
+            for (i, end) in ends[..n_chunks - 1].iter_mut().enumerate() {
+                member += (k + i) / n_chunks;
+                for (slot, sample) in median_buf.iter_mut().zip(&self.current_samples) {
+                    *slot = sample[member];
                 }
-                median_buf.select_nth_unstable(self.sample_size / 2);
-                self.chunk_last_element[i] = median_buf[self.sample_size / 2];
+                *end = *median_buf.select_nth_unstable(self.sample_size / 2).1;
             }
-
-            let mut samples_chunks: Vec<SampleChunks> = (0..self.sample_size)
-                .map(|_| SampleChunks::new(self.chunks_number))
+            let layout = ChunkLayout::new(ends);
+            let mut samples_chunks: Vec<SampleChunks> = self
+                .current_samples
+                .iter()
+                .map(|sample| SampleChunks::new(sample, &layout, &self.ranks, &self.gene_hashes))
                 .collect();
-
-            for i in 0..self.sample_size {
-                let mut cnt = 0usize;
-                for &pos in &self.current_samples[i] {
-                    while cnt < self.chunk_last_element.len() && self.chunk_last_element[cnt] <= pos
-                    {
-                        cnt += 1;
-                    }
-                    let c = cnt.min(self.chunk_last_element.len() - 1);
-                    samples_chunks[i].chunks[c].push(pos);
-                    samples_chunks[i].chunk_sum[c] += self.ranks[pos];
-                }
-            }
+            let bound = self.levels.last().unwrap().bound;
 
             let mut n_iterations = 0;
             let mut n_accepted = 0;
@@ -456,42 +527,34 @@ impl EsRulerCompat {
                     as i32;
 
             while n_accepted < need_accepted {
-                for chunk in samples_chunks.iter_mut().take(self.sample_size) {
-                    let pr = self.perturbate(k, chunk, self.levels.last().unwrap().bound, &mut rng);
-                    n_accepted += pr.moves;
+                for chunks in &mut samples_chunks {
+                    n_accepted += self.perturbate(&layout, chunks, bound, &mut rng);
                 }
                 n_iterations += 1;
             }
 
             for _ in 0..n_iterations {
-                for chunk in samples_chunks.iter_mut().take(self.sample_size) {
-                    let _ = self.perturbate(k, chunk, self.levels.last().unwrap().bound, &mut rng);
+                for chunks in &mut samples_chunks {
+                    self.perturbate(&layout, chunks, bound, &mut rng);
                 }
             }
 
-            for (i, chunk) in samples_chunks.iter().enumerate().take(self.sample_size) {
-                self.current_samples[i].clear();
-                for c in &chunk.chunks {
-                    self.current_samples[i].extend_from_slice(c);
-                }
+            for (sample, chunks) in self.current_samples.iter_mut().zip(&samples_chunks) {
+                chunks.write_sample(sample);
             }
 
             let last_size = self.levels.len();
-            if !self.resample_genesets(&mut rng) {
-                self.incorrect_ruler = true;
-            }
+            self.resample_genesets(&mut rng);
             if last_size == self.levels.len() {
                 break;
             }
-
-            level_num += 1;
-            let _ = level_num;
         }
     }
 
-    pub fn get_pvalue(&self, es_double: f64, _eps: f64, sign: bool) -> (f64, bool, f64) {
-        if self.incorrect_ruler || self.levels.is_empty() {
-            return (f64::NAN, true, f64::NAN);
+    /// Tail probability of `es_double` on the ruler.
+    pub fn get_pvalue(&self, es_double: f64, sign: bool) -> f64 {
+        if self.levels.is_empty() {
+            return f64::NAN;
         }
 
         let es_score = Score {
@@ -506,7 +569,6 @@ impl EsRulerCompat {
         };
 
         let mut adj_log_pval = 0.0;
-        let mut lvls_var = 0.0;
 
         for lvl in &self.levels {
             if es.le_cpp(lvl.bound) {
@@ -526,23 +588,15 @@ impl EsRulerCompat {
                 let numerator = if sign { cnt_last } else { cnt_positive };
                 if numerator == 0 {
                     adj_log_pval += beta_mean_log(1, self.sample_size);
-                    return (adj_log_pval.exp().clamp(0.0, 1.0), true, f64::NAN);
+                    return adj_log_pval.exp().clamp(0.0, 1.0);
                 }
 
                 adj_log_pval += beta_mean_log(numerator, self.sample_size);
-                lvls_var +=
-                    (numerator as f64).trigamma() - ((self.sample_size + 1) as f64).trigamma();
-
-                return (
-                    adj_log_pval.exp().clamp(0.0, 1.0),
-                    true,
-                    lvls_var.sqrt() / 2.0_f64.ln(),
-                );
+                return adj_log_pval.exp().clamp(0.0, 1.0);
             }
 
             let nhigh = lvl.high_scores.len() + 1;
             adj_log_pval += beta_mean_log(nhigh, self.sample_size);
-            lvls_var += (nhigh as f64).trigamma() - ((self.sample_size + 1) as f64).trigamma();
         }
 
         let last = self.levels.last().unwrap();
@@ -558,271 +612,125 @@ impl EsRulerCompat {
         let numerator = if sign { cnt_last } else { cnt_positive };
         if numerator == 0 {
             adj_log_pval += beta_mean_log(1, last.high_scores.len());
-            return (adj_log_pval.exp().clamp(0.0, 1.0), true, f64::NAN);
+            return adj_log_pval.exp().clamp(0.0, 1.0);
         }
 
         adj_log_pval += beta_mean_log(numerator, last.high_scores.len());
-        lvls_var +=
-            (numerator as f64).trigamma() - ((last.high_scores.len() + 1) as f64).trigamma();
-
-        (
-            adj_log_pval.exp().clamp(0.0, 1.0),
-            true,
-            lvls_var.sqrt() / 2.0_f64.ln(),
-        )
+        adj_log_pval.exp().clamp(0.0, 1.0)
     }
 
+    /// Propose `max(k / 10, 1)` swaps and return how many were accepted.
+    ///
+    /// A swap is accepted when the sample still scores above `bound`.
     fn perturbate(
         &self,
-        k: usize,
-        sample_chunks: &mut SampleChunks,
+        layout: &ChunkLayout,
+        sample: &mut SampleChunks,
         bound: Gsea,
         rng: &mut Mt19937Compat,
-    ) -> PerturbateResult {
-        let iters = (k as f64 * 0.1) as i32;
-        self.perturbate_iters(k, sample_chunks, bound, rng, iters.max(1))
-    }
-
-    fn perturbate_iters(
-        &self,
-        k: usize,
-        sample_chunks: &mut SampleChunks,
-        bound: Gsea,
-        rng: &mut Mt19937Compat,
-        need_iters: i32,
-    ) -> PerturbateResult {
-        self.perturbate_until(k, sample_chunks, bound, rng, |_, iters| iters >= need_iters)
-    }
-
-    #[allow(dead_code)]
-    fn perturbate_success(
-        &self,
-        k: usize,
-        sample_chunks: &mut SampleChunks,
-        bound: Gsea,
-        rng: &mut Mt19937Compat,
-        need_successes: i32,
-    ) -> PerturbateResult {
-        self.perturbate_until(k, sample_chunks, bound, rng, |moves, _| {
-            moves >= need_successes
-        })
-    }
-
-    fn perturbate_until<F: Fn(i32, i32) -> bool>(
-        &self,
-        k: usize,
-        sample_chunks: &mut SampleChunks,
-        bound: Gsea,
-        rng: &mut Mt19937Compat,
-        stop: F,
-    ) -> PerturbateResult {
+    ) -> i32 {
         let n = self.ranks.len();
+        let k = self.pathway_size;
+        let need_iters = ((k as f64 * 0.1) as i32).max(1);
+        let nk_diff = (n - k) as i64;
+        let ranks = self.ranks.as_slice();
 
-        let mut ns = 0_i64;
-        let mut cur_hash = 0_u64;
-        for ch in &sample_chunks.chunks {
-            for &pos in ch {
-                ns += self.ranks[pos];
-                cur_hash ^= self.gene_hashes[pos];
-            }
-        }
-
-        let mut cand_val: isize = -1;
-        let mut has_cand = false;
-        let mut cand_x = 0_i64;
-        let mut cand_y = 0_i64;
+        let members = UniformRange::new(0, k - 1);
+        let positions = UniformRange::new(0, n - 1);
 
         let mut moves = 0_i32;
-        let mut iters = 0_i32;
+        for _ in 0..need_iters {
+            let old_ind = members.draw(rng);
+            let (old_chunk, old_offset) = sample.locate(old_ind);
+            let old_pos = sample.chunk(old_chunk)[old_offset];
 
-        let nk_diff = (n - k) as i64;
-        while !stop(moves, iters) {
-            iters += 1;
-            let old_ind = uid_wrapper(0, k - 1, rng);
-
-            // Find chunk containing old_ind using cumulative lengths.
-            let mut old_chunk_ind = 0usize;
-            let mut old_ind_in_chunk = 0usize;
-            let old_val: usize;
-            {
-                let mut tmp = old_ind;
-                while {
-                    let chunk_len = sample_chunks.chunks[old_chunk_ind].len();
-                    if tmp < chunk_len {
-                        false
-                    } else {
-                        tmp -= chunk_len;
-                        old_chunk_ind += 1;
-                        true
-                    }
-                } {}
-                old_ind_in_chunk = tmp;
-                old_val = sample_chunks.chunks[old_chunk_ind][old_ind_in_chunk];
-            }
-
-            let new_val = uid_wrapper(0, n - 1, rng);
-            let new_chunk_ind = self.chunk_last_element.partition_point(|&x| x <= new_val);
-            let new_chunk = new_chunk_ind.min(sample_chunks.chunks.len() - 1);
-            let insert_pos = match sample_chunks.chunks[new_chunk].binary_search(&new_val) {
-                Ok(pos) => pos,
-                Err(pos) => pos,
-            };
-
-            if insert_pos < sample_chunks.chunks[new_chunk].len()
-                && sample_chunks.chunks[new_chunk][insert_pos] == new_val
-            {
-                if new_val == old_val {
-                    moves += 1;
-                }
+            let new_pos = positions.draw(rng) as u32;
+            let new_chunk = layout.chunk_of[new_pos as usize] as usize;
+            let mut new_offset = sample.count_below(new_chunk, new_pos);
+            if sample.positions[new_chunk * sample.stride + new_offset] == new_pos {
+                moves += i32::from(new_pos == old_pos);
                 continue;
             }
 
-            sample_chunks.chunks[old_chunk_ind].remove(old_ind_in_chunk);
-            let adj_insert = if old_chunk_ind == new_chunk && old_ind_in_chunk < insert_pos {
-                insert_pos - 1
-            } else {
-                insert_pos
-            };
-            sample_chunks.chunks[new_chunk].insert(adj_insert, new_val);
-
-            ns = ns - self.ranks[old_val] + self.ranks[new_val];
-            cur_hash ^= self.gene_hashes[old_val] ^ self.gene_hashes[new_val];
-            sample_chunks.chunk_sum[old_chunk_ind] -= self.ranks[old_val];
-            sample_chunks.chunk_sum[new_chunk] += self.ranks[new_val];
-
-            let strictly = cur_hash <= bound.hash;
-
-            if has_cand && old_val as isize == cand_val {
-                has_cand = false;
+            sample.remove(old_chunk, old_offset);
+            if old_chunk == new_chunk && old_offset < new_offset {
+                new_offset -= 1;
             }
-            if has_cand {
-                if (old_val as i64) < cand_val as i64 {
-                    cand_x += 1;
-                    cand_y -= self.ranks[old_val];
-                }
-                if (new_val as i64) < cand_val as i64 {
-                    cand_x -= 1;
-                    cand_y += self.ranks[new_val];
-                }
-            }
+            sample.insert(new_chunk, new_offset, new_pos);
 
-            if has_cand && {
-                let s = Score {
-                    ns,
-                    coef_ns: cand_y,
-                    diff: nk_diff,
-                    coef_const: cand_x,
-                };
-                if strictly {
-                    s.gt_cpp(bound.score)
-                } else {
-                    s.ge_cpp(bound.score)
-                }
-            } {
+            let (old_rank, new_rank) = (ranks[old_pos as usize], ranks[new_pos as usize]);
+            let old_part = (old_chunk, old_rank, self.gene_hashes[old_pos as usize]);
+            let new_part = (new_chunk, new_rank, self.gene_hashes[new_pos as usize]);
+            sample.retotal(old_part, new_part);
+
+            if sample.witness.pos == old_pos {
+                sample.witness = Witness::NONE;
+            }
+            let witness = &mut sample.witness;
+            witness.swap((old_pos, old_rank), (new_pos, new_rank));
+
+            let strictly = sample.hash <= bound.hash;
+            let above_bound = BoundTest::new(sample.ns, nk_diff, bound.score, strictly);
+            if above_bound.passes(sample.witness.coef_ns, sample.witness.coef_const) {
                 moves += 1;
                 continue;
             }
 
-            let mut cur_x = 0_i64;
-            let mut cur_y = 0_i64;
-            let mut ok = false;
-            let mut last = -1_i64;
-
-            for i in 0..sample_chunks.chunks.len() {
-                let chunk_score = Score {
-                    ns,
-                    coef_ns: cur_y + sample_chunks.chunk_sum[i],
-                    diff: nk_diff,
-                    coef_const: cur_x,
-                };
-                let above = if strictly {
-                    chunk_score.gt_cpp(bound.score)
-                } else {
-                    chunk_score.ge_cpp(bound.score)
-                };
-                if !above {
-                    cur_y += sample_chunks.chunk_sum[i];
-                    cur_x += (self.chunk_last_element[i] as i64)
-                        - last
-                        - 1
-                        - (sample_chunks.chunks[i].len() as i64);
-                    last = self.chunk_last_element[i] as i64 - 1;
-                } else {
-                    for &pos in &sample_chunks.chunks[i] {
-                        cur_y += self.ranks[pos];
-                        cur_x += pos as i64 - last - 1;
-                        let elem_score = Score {
-                            ns,
-                            coef_ns: cur_y,
-                            diff: nk_diff,
-                            coef_const: cur_x,
-                        };
-                        if if strictly {
-                            elem_score.gt_cpp(bound.score)
-                        } else {
-                            elem_score.ge_cpp(bound.score)
-                        } {
-                            ok = true;
-                            has_cand = true;
-                            cand_x = cur_x;
-                            cand_y = cur_y;
-                            cand_val = pos as isize;
-                            break;
-                        }
-                        last = pos as i64;
-                    }
-                    if ok {
+            let mut coef_const = 0_i64;
+            let mut coef_ns = 0_i64;
+            let mut next = 0_i64;
+            let mut found = None;
+            for (c, (&end, &sum)) in layout.ends.iter().zip(&sample.sums).enumerate() {
+                let end = i64::from(end);
+                // Even with all its hits up front the chunk may stay below.
+                if !above_bound.passes(coef_ns + sum, coef_const) {
+                    coef_ns += sum;
+                    coef_const += end - next - sample.lens[c] as i64;
+                    next = end;
+                    continue;
+                }
+                for &pos in sample.chunk(c) {
+                    coef_ns += ranks[pos as usize];
+                    coef_const += i64::from(pos) - next;
+                    if above_bound.passes(coef_ns, coef_const) {
+                        found = Some(Witness {
+                            pos,
+                            coef_ns,
+                            coef_const,
+                        });
                         break;
                     }
-                    cur_x += self.chunk_last_element[i] as i64 - 1 - last;
-                    last = self.chunk_last_element[i] as i64 - 1;
+                    next = i64::from(pos) + 1;
                 }
+                if found.is_some() {
+                    break;
+                }
+                coef_const += end - next;
+                next = end;
             }
 
-            if !ok {
-                ns = ns - self.ranks[new_val] + self.ranks[old_val];
-                cur_hash ^= self.gene_hashes[new_val] ^ self.gene_hashes[old_val];
-
-                sample_chunks.chunk_sum[old_chunk_ind] += self.ranks[old_val];
-                sample_chunks.chunk_sum[new_chunk] -= self.ranks[new_val];
-
-                let remove_pos = match sample_chunks.chunks[new_chunk].binary_search(&new_val) {
-                    Ok(p) => p,
-                    Err(_) => {
-                        if has_cand {
-                            has_cand = false;
-                        }
-                        continue;
-                    }
-                };
-                sample_chunks.chunks[new_chunk].remove(remove_pos);
-                sample_chunks.chunks[old_chunk_ind].insert(old_ind_in_chunk, old_val);
-
-                if has_cand && new_val as isize == cand_val {
-                    has_cand = false;
-                }
-                if has_cand {
-                    if (old_val as i64) < cand_val as i64 {
-                        cand_x -= 1;
-                        cand_y += self.ranks[old_val];
-                    }
-                    if (new_val as i64) < cand_val as i64 {
-                        cand_x += 1;
-                        cand_y -= self.ranks[new_val];
-                    }
-                }
-            } else {
+            if let Some(found) = found {
+                sample.witness = found;
                 moves += 1;
+                continue;
             }
+
+            // Below the bound: undo the swap.
+            sample.remove(new_chunk, new_offset);
+            sample.insert(old_chunk, old_offset, old_pos);
+            sample.retotal(new_part, old_part);
+            let witness = &mut sample.witness;
+            witness.swap((new_pos, new_rank), (old_pos, old_rank));
         }
 
-        PerturbateResult { moves, iters }
+        moves
     }
 }
 
 #[cfg(test)]
 mod compare_raw_tests {
-    use super::Score;
+    use super::{BoundTest, ChunkLayout, SampleChunks, Score};
+    use crate::rng_compat::Mt19937Compat;
 
     fn compare_raw_reference(a: Score, b: Score) -> i128 {
         let p1 = a.coef_ns as i128 * a.diff as i128
@@ -842,6 +750,72 @@ mod compare_raw_tests {
         let t3 = p1.checked_mul(b.ns)?;
         let t4 = b.coef_ns.checked_mul(q1)?;
         t3.checked_sub(t4)
+    }
+
+    #[test]
+    fn sample_chunks_match_a_sorted_vector() {
+        let n = 400;
+        let ranks = vec![1_i64; n];
+        let hashes = vec![0_u64; n];
+        let layout = ChunkLayout::new(vec![100, 100, 250, n as u32]);
+        let mut rng = Mt19937Compat::new(11);
+        for start_len in [0, 1, 40] {
+            let mut expected: Vec<u32> = (0..start_len).map(|i| i * 9).collect();
+            let mut chunks = SampleChunks::new(&expected, &layout, &ranks, &hashes);
+            for step in 0..5_000 {
+                // Grow for a while, then shrink, so chunks widen and empty.
+                let grow = step % 1_000 < 600;
+                let pos = rng.next_u32() % n as u32;
+                match expected.binary_search(&pos) {
+                    Err(at) if grow => {
+                        let c = layout.chunk_of[pos as usize] as usize;
+                        let offset = chunks.count_below(c, pos);
+                        chunks.insert(c, offset, pos);
+                        expected.insert(at, pos);
+                    }
+                    Ok(at) if !grow => {
+                        let (c, offset) = chunks.locate(at);
+                        chunks.remove(c, offset);
+                        expected.remove(at);
+                    }
+                    _ => {}
+                }
+                let mut sample = Vec::new();
+                chunks.write_sample(&mut sample);
+                assert_eq!(sample, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn bound_test_agrees_with_score_comparison() {
+        let mut rng = Mt19937Compat::new(7);
+        let mut draw = |max: u32| (rng.next_u32() % max) as i64;
+        let mut ties = 0;
+        for round in 0..200_000 {
+            // Small ranges make ties common, large ones reach the size limits.
+            let max = if round % 2 == 0 { 6 } else { 1 << 30 };
+            let score = |ns: i64, coef: i64, diff: i64, gaps: i64| Score {
+                ns,
+                coef_ns: coef.min(ns),
+                diff,
+                coef_const: gaps.min(diff),
+            };
+            let bound = score(draw(max), draw(max), draw(max) + 1, draw(max));
+            let probe = score(draw(max), draw(max), bound.diff, draw(max));
+            for strictly in [true, false] {
+                let passes = BoundTest::new(probe.ns, probe.diff, bound, strictly)
+                    .passes(probe.coef_ns, probe.coef_const);
+                let expected = if strictly {
+                    probe.compare_raw(bound) > 0
+                } else {
+                    probe.compare_raw(bound) >= 0
+                };
+                assert_eq!(passes, expected, "{probe:?} {bound:?} {strictly}");
+            }
+            ties += usize::from(probe.compare_raw(bound) == 0);
+        }
+        assert!(ties > 1000);
     }
 
     #[test]
@@ -907,20 +881,5 @@ mod compare_raw_tests {
 
         assert_eq!(compare_raw_i64_reference(a, b), None);
         assert_eq!(a.compare_raw(b), compare_raw_reference(a, b));
-    }
-
-    #[test]
-    fn numerator_uses_i128_for_large_values() {
-        let score = Score {
-            ns: 1_000_000_001,
-            coef_ns: 999_999_999,
-            diff: 1_000_000_000,
-            coef_const: 1,
-        };
-
-        assert_eq!(
-            score.numerator(),
-            999_999_999_i128 * 1_000_000_000_i128 - 1_000_000_001_i128
-        );
     }
 }
