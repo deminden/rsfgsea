@@ -425,8 +425,12 @@ pub fn run_fgsea(
         type MultilevelGroupResult = (Vec<usize>, Vec<f64>);
         let multilevel_results: Vec<MultilevelGroupResult> =
             if rayon::current_num_threads() > 1 && multilevel_groups_vec.len() > 1 {
+                // Cost grows with set size. Handing out the largest groups first
+                // keeps one of them from running alone at the end.
                 multilevel_groups_vec
-                    .into_par_iter()
+                    .into_iter()
+                    .rev()
+                    .par_bridge()
                     .map(run_group)
                     .collect()
             } else {

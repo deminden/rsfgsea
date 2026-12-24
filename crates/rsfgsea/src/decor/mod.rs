@@ -238,7 +238,7 @@ pub fn run_decor(
     if allow_multilevel && n_perm > 0 && !work.is_empty() {
         // Simple permutations estimate the mode denominator; multilevel then
         // estimates the conditional tail and rescales back to the full p-value.
-        let refine_indices = work
+        let mut refine_indices = work
             .iter()
             .enumerate()
             .filter_map(|(idx, w)| {
@@ -254,9 +254,12 @@ pub fn run_decor(
             })
             .collect::<Vec<_>>();
 
+        // Largest first, so that no big pathway runs alone at the end.
+        refine_indices.sort_by_key(|&idx| std::cmp::Reverse(work[idx].size));
         let multilevel_results = refine_indices
-            .par_iter()
-            .map(|&idx| {
+            .into_iter()
+            .par_bridge()
+            .map(|idx| {
                 let denom_prob = (mode_fraction_vec[idx] + 1) as f64 / (n_perm + 1) as f64;
                 let eps_tail = eps * denom_prob;
                 let seed = decor_pathway_seed(seed, idx.wrapping_add(1_000_003)) as u64;
