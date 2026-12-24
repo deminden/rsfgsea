@@ -275,10 +275,9 @@ fn siphash13_seed0(data: &[u8]) -> u64 {
     let mut v2 = 0x6c79_6765_6e65_7261_u64;
     let mut v3 = 0x7465_6462_7974_6573_u64;
 
-    let chunks = data.chunks_exact(8);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = data.as_chunks::<8>();
     for chunk in chunks {
-        let m = u64::from_le_bytes(chunk.try_into().unwrap());
+        let m = u64::from_le_bytes(*chunk);
         v3 ^= m;
         sip_round(&mut v0, &mut v1, &mut v2, &mut v3);
         v0 ^= m;
