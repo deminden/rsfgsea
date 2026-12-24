@@ -204,7 +204,7 @@ impl NumpyMt19937 {
         self.random_interval_with_mask(max, mask)
     }
 
-    #[inline(always)]
+    #[cfg(test)]
     fn random_interval_with_mask(&mut self, max: usize, mask: u32) -> usize {
         loop {
             let value = self.0.next_u32() & mask;
@@ -226,22 +226,42 @@ impl NumpyMt19937 {
     }
 
     /// First `k` items of a shuffled `0..n`, written into `values`.
+    ///
+    /// NumPy swaps item `i` with a random item up to `i`, for `i` from the last
+    /// one down. `partners` is a work buffer for those random items.
     pub(super) fn choice_without_replacement_into<'a>(
         &mut self,
         n: u32,
         k: usize,
         values: &'a mut Vec<u32>,
+        partners: &mut Vec<u32>,
     ) -> &'a [u32] {
         values.clear();
         values.extend(0..n);
         let n = n as usize;
-        let mut mask = n.next_power_of_two() as u32 - 1;
-        for i in (1..n).rev() {
-            if i == (mask >> 1) as usize {
-                mask = i as u32;
+        partners.resize(n, 0);
+
+        // Masked draws above `i` are rejected. Overwriting the slot until one
+        // fits avoids a branch that is close to a coin flip.
+        let mut i = n.saturating_sub(1);
+        while i > 0 {
+            let mask = (i + 1).next_power_of_two() - 1;
+            let same_mask_above = mask >> 1;
+            while i > same_mask_above {
+                let value = self.0.next_u32() & mask as u32;
+                partners[i] = value;
+                i -= usize::from(value as usize <= i);
             }
-            let j = self.random_interval_with_mask(i, mask);
-            values.swap(i, j);
+        }
+
+        // Items swapped behind `k` are never read again, so only move the
+        // other half of those swaps.
+        let kept = k.min(n);
+        for i in (kept.max(1)..n).rev() {
+            values[partners[i] as usize] = values[i];
+        }
+        for i in (1..kept).rev() {
+            values.swap(i, partners[i] as usize);
         }
         values.truncate(k);
         values
