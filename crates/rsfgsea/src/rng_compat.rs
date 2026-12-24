@@ -260,15 +260,54 @@ impl RUniform for RLecuyerCmrgSeedCompat {
     }
 }
 
+/// Uniform integers in a fixed range, drawn like fgsea's `uid_wrapper`.
+///
+/// Keeps the rejection limit and a reciprocal, so repeated draws need no
+/// division.
+#[derive(Clone, Copy)]
+pub struct UniformRange {
+    from: usize,
+    len: u32,
+    limit: u32,
+    reciprocal: u64,
+}
+
+impl UniformRange {
+    #[inline(always)]
+    pub fn new(from: usize, to: usize) -> Self {
+        let len = (to - from + 1) as u32;
+        Self {
+            from,
+            len,
+            limit: u32::MAX - u32::MAX % len,
+            // Wraps to 0 for `len == 1`, where every remainder is 0 anyway.
+            reciprocal: (u64::MAX / u64::from(len)).wrapping_add(1),
+        }
+    }
+
+    #[inline(always)]
+    pub fn draw(&self, rng: &mut Mt19937Compat) -> usize {
+        loop {
+            let x = rng.next_u32();
+            if x < self.limit {
+                // Remainder by multiplication (Lemire, Kaser and Kurz, 2019).
+                let fraction = self.reciprocal.wrapping_mul(u64::from(x));
+                let rest = (u128::from(fraction) * u128::from(self.len)) >> 64;
+                return self.from + rest as usize;
+            }
+        }
+    }
+}
+
+/// One uniform integer in `[from, to]`.
 #[inline(always)]
 pub fn uid_wrapper(from: usize, to: usize, rng: &mut Mt19937Compat) -> usize {
-    let len = to - from + 1;
-    let max_val = u32::MAX;
-    let complete_part = max_val - (max_val % (len as u32));
+    let len = (to - from + 1) as u32;
+    let limit = u32::MAX - u32::MAX % len;
     loop {
         let x = rng.next_u32();
-        if x < complete_part {
-            return from + (x % (len as u32)) as usize;
+        if x < limit {
+            return from + (x % len) as usize;
         }
     }
 }
@@ -300,9 +339,10 @@ pub fn combination(a: usize, b: usize, k: usize, rng: &mut Mt19937Compat) -> Vec
         *stamp_ref = stamp;
 
         if (k as f64) < (n as f64) / 2.0 {
+            let range = UniformRange::new(a, b);
             for _ in 0..k {
                 loop {
-                    let x = uid_wrapper(a, b, rng);
+                    let x = range.draw(rng);
                     let idx = x - a;
                     if marks[idx] != stamp {
                         marks[idx] = stamp;
@@ -335,7 +375,22 @@ pub fn combination(a: usize, b: usize, k: usize, rng: &mut Mt19937Compat) -> Vec
 
 #[cfg(test)]
 mod tests {
-    use super::{RLecuyerCmrgSeedCompat, RMt19937SeedCompat, RSampleKind, RUniform};
+    use super::{
+        Mt19937Compat, RLecuyerCmrgSeedCompat, RMt19937SeedCompat, RSampleKind, RUniform,
+        UniformRange, uid_wrapper,
+    };
+
+    #[test]
+    fn uniform_range_matches_uid_wrapper() {
+        for len in (1..200).chain([12_345, 1 << 20, (1 << 31) + 7, u32::MAX as usize]) {
+            let range = UniformRange::new(3, 3 + len - 1);
+            let mut a = Mt19937Compat::new(len as u32);
+            let mut b = a.clone();
+            for _ in 0..2_000 {
+                assert_eq!(range.draw(&mut a), uid_wrapper(3, 3 + len - 1, &mut b));
+            }
+        }
+    }
 
     #[test]
     fn r_seed_sequence_matches_sample_int_onee9_reference() {

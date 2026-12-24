@@ -2,7 +2,7 @@
 
 #![allow(clippy::needless_range_loop)]
 
-use crate::rng_compat::{Mt19937Compat, combination, uid_wrapper};
+use crate::rng_compat::{Mt19937Compat, UniformRange, combination, uid_wrapper};
 
 pub fn beta_mean_log(a: usize, b: usize) -> f64 {
     if a > b {
@@ -578,14 +578,16 @@ impl EsRulerCompat {
             }
         }
         let mut witness: Option<Witness> = None;
+        let members = UniformRange::new(0, k - 1);
+        let positions = UniformRange::new(0, n - 1);
 
         let mut moves = 0_i32;
         for _ in 0..need_iters {
-            let old_ind = uid_wrapper(0, k - 1, rng);
+            let old_ind = members.draw(rng);
             let (old_chunk, old_offset) = sample.locate(old_ind);
             let old_pos = sample.chunk(old_chunk)[old_offset];
 
-            let new_pos = uid_wrapper(0, n - 1, rng) as u32;
+            let new_pos = positions.draw(rng) as u32;
             let new_chunk = layout.chunk_of[new_pos as usize] as usize;
             let chunk = sample.chunk(new_chunk);
             let mut new_offset = chunk.iter().map(|&pos| usize::from(pos < new_pos)).sum();
