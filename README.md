@@ -97,20 +97,14 @@ use rsfgsea::prelude::*;
 let ranks = RankedList::new(genes, scores);
 let pathways = read_gmt("pathways.gmt")?;
 
-// Wrapper-style API (closest to R fgsea semantics).
-let results = fgsea_with_sample_size(
-    &ranks,
-    &pathways.pathways,
-    None,
-    1000,
-    42,
-    1,
-    ranks.len() - 1,
-    1e-50,
-    ScoreType::Std,
-    1.0,
-    101,
-);
+// Multilevel by default, like R's fgsea(). Set `multilevel: false` for fgseaSimple().
+let options = FgseaOptions {
+    seed: Some(42),
+    min_size: 15,
+    max_size: 500,
+    ..FgseaOptions::default()
+};
+let results = run_fgsea(&ranks, &pathways.pathways, &options);
 ```
 ### Python Extension
 
@@ -258,11 +252,11 @@ cargo build --release --features gpu
 ```
 
 Current status:
-- `run_gsea_gpu(...)` is a hybrid path: GPU is used for simple-stage null generation / ES screening, and CPU is still used for multilevel refinement.
+- `run_fgsea_gpu(...)` is a hybrid path: GPU is used for simple-stage null generation / ES screening, and CPU is still used for multilevel refinement.
 - The main `rsfgsea` CLI can call the hybrid GPU path with `--gpu` when built with `--features gpu`.
 - The current CLI GPU path supports wrapper-style `--mode fgsea`, including `--nperm` to force simple-only execution and custom `--sampleSize` / `--eps` for the CPU multilevel refinement stage.
 - `--gpu` still rejects `--mode simple` and `--mode multilevel`; those mode names are not wired separately yet.
-- `run_gsea_gpu(...)` requires a usable non-CPU WebGPU adapter. Software adapters such as `llvmpipe` are rejected.
+- `run_fgsea_gpu(...)` requires a usable non-CPU WebGPU adapter. Software adapters such as `llvmpipe` are rejected.
 
 On WSL2, CUDA can be visible while Vulkan/WebGPU still selects Mesa
 `llvmpipe`. If `nvidia-smi` works but `--gpu` reports `llvmpipe`, force Mesa's
@@ -280,15 +274,14 @@ MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA \
 
 Use the hybrid GPU runner in Rust code:
 ```rust
-let results = rsfgsea::algo::run_gsea_gpu(
-    &ranks, 
-    &pathways, 
-    100_000,        // simple permutations
-    42,             // seed
-    15, 500,        // size limits
-    ScoreType::Std, 
-    1.0             // gsea_param
-)?;
+let options = FgseaOptions {
+    n_perm: 100_000,
+    seed: Some(42),
+    min_size: 15,
+    max_size: 500,
+    ..FgseaOptions::default()
+};
+let results = run_fgsea_gpu(&ranks, &pathways, &options)?;
 ```
 
 ## Documentation

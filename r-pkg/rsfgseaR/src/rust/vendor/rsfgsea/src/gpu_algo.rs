@@ -1,34 +1,36 @@
-use crate::algo::calculate_es_fgsea;
+use crate::algo::{calculate_es_fgsea, resolve_rng_seed};
 use crate::algo_support::{
     apply_bh_adjustment, build_gene_index, compute_nes, extract_pathway_hits, leading_edge,
     mode_fraction_count, multilevel_error, selected_tail_count, should_refine_multilevel,
 };
 use crate::core::{EnrichmentResult, Pathway, RankedList, ScoreType};
-use crate::multilevel::run_multilevel_gsea_impl;
+use crate::multilevel::run_multilevel_group;
+use crate::options::FgseaOptions;
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_gsea_gpu_with_config_impl(
+pub(crate) fn run(
     ranks: &RankedList,
     pathways: &[Pathway],
-    n_perm: usize,
-    seed: u64,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
-    allow_multilevel: bool,
+    options: &FgseaOptions,
 ) -> Result<Vec<EnrichmentResult>> {
     use crate::gpu::GpuEngine;
 
-    let sample_size = sample_size.max(1);
-    let eps = eps.clamp(0.0, 1.0);
+    let FgseaOptions {
+        n_perm,
+        multilevel: allow_multilevel,
+        score_type,
+        gsea_param,
+        ..
+    } = *options;
+    let seed = resolve_rng_seed(options.seed);
+    let min_size = options.min_size.max(1);
+    let max_size = options.max_size.min(ranks.len().saturating_sub(1));
+    let sample_size = options.sample_size.max(1);
+    let eps = options.eps.clamp(0.0, 1.0);
 
     let (abs_weights, scaled_scores, _ns_total) = ranks.prepare(gsea_param);
     let simple_stats: Vec<f64> = scaled_scores.iter().map(|&score| score as f64).collect();
@@ -145,25 +147,25 @@ pub(crate) fn run_gsea_gpu_with_config_impl(
                     )
                 {
                     let ml_start = std::time::Instant::now();
-                    let (m_p, is_cp_ge_half, _m_err) = run_multilevel_gsea_impl(
+                    let tail = run_multilevel_group(
                         ranks.len(),
                         &scaled_scores,
                         k,
-                        obs_es,
+                        &[obs_es],
                         score_type,
                         sample_size,
                         seed + *orig_idx as u64,
                         eps,
-                    );
+                    )[0];
                     total_multilevel_time
                         .fetch_add(ml_start.elapsed().as_micros() as u64, Ordering::Relaxed);
 
                     let denom_prob = (mode_fraction + 1) as f64 / (n_perm + 1) as f64;
-                    let mut p_value_ml = (m_p / denom_prob).min(1.0);
+                    let mut p_value_ml = (tail.p_value / denom_prob).min(1.0);
                     let log2err = if p_value_ml < eps {
                         p_value_ml = eps;
                         None
-                    } else if is_cp_ge_half {
+                    } else if tail.is_cp_ge_half {
                         Some(multilevel_error(p_value_ml, sample_size))
                     } else {
                         None

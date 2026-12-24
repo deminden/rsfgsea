@@ -1,7 +1,6 @@
+use crate::keyword::keyword_enum;
 use serde::{Deserialize, Serialize};
-use std::fmt;
 use std::path::PathBuf;
-use std::str::FromStr;
 
 pub const DECOR_BALANCED_ALPHA: f64 = 60.0;
 pub const DECOR_BALANCED_THRESHOLD_TAU: f64 = 0.04;
@@ -13,11 +12,15 @@ pub enum ScoreType {
     Neg,
 }
 
+keyword_enum!(ScoreType as "scoreType" { Std = "std", Pos = "pos", Neg = "neg" });
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum EnrichmentMethod {
     Classic,
     Decor,
 }
+
+keyword_enum!(EnrichmentMethod as "method" { Classic = "classic", Decor = "decor" });
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -97,38 +100,12 @@ pub enum DecorPreset {
     Strict,
 }
 
-impl DecorPreset {
-    pub const SUPPORTED: &'static [&'static str] = &["sensitive", "balanced", "specific", "strict"];
-}
-
-impl fmt::Display for DecorPreset {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let value = match self {
-            DecorPreset::Sensitive => "sensitive",
-            DecorPreset::Balanced => "balanced",
-            DecorPreset::Specific => "specific",
-            DecorPreset::Strict => "strict",
-        };
-        write!(f, "{value}")
-    }
-}
-
-impl FromStr for DecorPreset {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.to_ascii_lowercase().as_str() {
-            "sensitive" => Ok(Self::Sensitive),
-            "balanced" => Ok(Self::Balanced),
-            "specific" => Ok(Self::Specific),
-            "strict" => Ok(Self::Strict),
-            other => Err(format!(
-                "Invalid decor preset '{other}'. Expected one of: {}.",
-                Self::SUPPORTED.join(", ")
-            )),
-        }
-    }
-}
+keyword_enum!(DecorPreset as "decor preset" {
+    Sensitive = "sensitive",
+    Balanced = "balanced",
+    Specific = "specific",
+    Strict = "strict",
+});
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct DecorPresetResolution {
@@ -253,17 +230,33 @@ pub enum DecorCacheMode {
     Rebuild,
 }
 
+keyword_enum!(DecorCacheMode as "decor cache mode" {
+    Auto = "auto",
+    Reuse = "reuse",
+    Rebuild = "rebuild",
+});
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DecorCorrelation {
     Pearson,
     Spearman,
 }
 
+keyword_enum!(DecorCorrelation as "decor correlation" {
+    Pearson = "pearson",
+    Spearman = "spearman",
+});
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DecorRedundancy {
     PositiveMean,
     AbsMean,
 }
+
+keyword_enum!(DecorRedundancy as "decor redundancy" {
+    PositiveMean = "positive_mean",
+    AbsMean = "abs_mean",
+});
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DecorWeightFormula {
@@ -278,43 +271,19 @@ pub enum DecorWeightFormula {
     PowerRetention,
 }
 
-impl DecorWeightFormula {
-    pub const SUPPORTED: &'static [&'static str] =
-        &["raw-rational", "exp-scaled", "threshold-rational"];
-}
-
-impl fmt::Display for DecorWeightFormula {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let value = match self {
-            DecorWeightFormula::RawRational => "raw-rational",
-            DecorWeightFormula::ScaledRational => "scaled-rational",
-            DecorWeightFormula::Q75ScaledRational => "q75-scaled-rational",
-            DecorWeightFormula::ExpScaled => "exp-scaled",
-            DecorWeightFormula::OddsRational => "odds-rational",
-            DecorWeightFormula::ThresholdRational => "threshold-rational",
-            DecorWeightFormula::QuantileRational => "quantile-rational",
-            DecorWeightFormula::FloorScaledRational => "floor-scaled-rational",
-            DecorWeightFormula::PowerRetention => "power-retention",
-        };
-        write!(f, "{value}")
-    }
-}
-
-impl FromStr for DecorWeightFormula {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.to_ascii_lowercase().as_str() {
-            "raw-rational" => Ok(Self::RawRational),
-            "exp-scaled" => Ok(Self::ExpScaled),
-            "threshold-rational" => Ok(Self::ThresholdRational),
-            other => Err(format!(
-                "Invalid decor weight formula '{other}'. Expected one of: {}.",
-                Self::SUPPORTED.join(", ")
-            )),
-        }
-    }
-}
+// Only the formulas used by the release presets can be selected by name.
+keyword_enum!(DecorWeightFormula as "decor weight formula" {
+    RawRational = "raw-rational",
+    ExpScaled = "exp-scaled",
+    ThresholdRational = "threshold-rational",
+    ; hidden
+    ScaledRational = "scaled-rational",
+    Q75ScaledRational = "q75-scaled-rational",
+    OddsRational = "odds-rational",
+    QuantileRational = "quantile-rational",
+    FloorScaledRational = "floor-scaled-rational",
+    PowerRetention = "power-retention",
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RankedList {

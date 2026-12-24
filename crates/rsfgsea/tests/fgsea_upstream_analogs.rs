@@ -1,3 +1,6 @@
+// Exercises the positional API on purpose: it must keep matching `run_fgsea`.
+#![allow(deprecated)]
+
 use rsfgsea::algo::calculate_es_fgsea;
 use rsfgsea::prelude::*;
 use std::fs;

@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+use crate::keyword::keyword_enum;
+
 // FGSEA-compatible RNG helpers:
 // - MT19937 engine compatible with boost::mt19937
 // - uid_wrapper rejection sampling
@@ -25,6 +27,8 @@ pub enum RSampleKind {
     #[default]
     Rejection,
 }
+
+keyword_enum!(RSampleKind as "sampleKind" { Rejection = "Rejection", Rounding = "Rounding" });
 
 impl Mt19937Compat {
     pub fn new(seed: u32) -> Self {

@@ -1,3 +1,6 @@
+// Exercises the positional API on purpose: it must keep matching `run_fgsea`.
+#![allow(deprecated)]
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 use rsfgsea::prelude::*;

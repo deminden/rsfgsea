@@ -66,18 +66,11 @@ let pathways = vec![
     },
 ];
 
-let results = fgsea(
-    &ranks,
-    &pathways,
-    None,
-    1000,
-    42,
-    1,
-    ranks.len() - 1,
-    1e-50,
-    ScoreType::Std,
-    1.0,
-);
+let options = FgseaOptions {
+    seed: Some(42),
+    ..FgseaOptions::default()
+};
+let results = run_fgsea(&ranks, &pathways, &options);
 
 println!("{}", results[0].pathway_name);
 ```
