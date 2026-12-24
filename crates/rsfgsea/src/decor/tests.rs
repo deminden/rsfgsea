@@ -290,12 +290,12 @@ fn scalar_counts_for_selected(
     penalties: &[Vec<f64>],
     observed_es: &[f64],
     score_type: ScoreType,
-) -> Vec<DecorNullCounts> {
-    let mut expected = vec![DecorNullCounts::default(); penalties.len()];
+) -> Vec<NullTally> {
+    let mut expected = vec![NullTally::default(); penalties.len()];
     for (i, penalty) in penalties.iter().enumerate() {
         let (rand_es, _) =
             calculate_es_decor_prechecked(stats, selected, penalty, stats.len(), score_type);
-        update_decor_null_count(&mut expected[i], rand_es, observed_es[i]);
+        expected[i].record(rand_es, observed_es[i]);
     }
     expected
 }
@@ -321,7 +321,7 @@ fn decor_batched_counts_match_scalar_es_updates_for_all_score_types() {
     let penalties_rank_major = rank_major_penalties(&penalties);
 
     for score_type in [ScoreType::Std, ScoreType::Pos, ScoreType::Neg] {
-        let mut counts = vec![DecorNullCounts::default(); 2];
+        let mut counts = vec![NullTally::default(); 2];
         let mut scratch = DecorBatchScratch::default();
         update_decor_batched_counts(
             &stats_abs,
@@ -355,12 +355,7 @@ fn decor_runtime_size_group_forces_batched_layout_at_threshold() {
                 penalty,
                 es,
                 peak_idx,
-                n_le_es: 0,
-                n_ge_es: 0,
-                n_le_zero: 0,
-                n_ge_zero: 0,
-                le_zero_sum: 0.0,
-                ge_zero_sum: 0.0,
+                null: NullTally::default(),
                 nes: None,
                 p_value: f64::NAN,
                 padj: None,
@@ -411,7 +406,7 @@ fn decor_grouped_null_matches_scalar_reference_for_mixed_sizes() {
         .collect::<Vec<_>>();
     for group in &runtime_groups {
         let selected = selected_by_size.get(&group.size).unwrap();
-        let mut counts = vec![DecorNullCounts::default(); group.work_indices.len()];
+        let mut counts = vec![NullTally::default(); group.work_indices.len()];
         if group.use_batched {
             let mut scratch = DecorBatchScratch::default();
             update_decor_batched_counts(
@@ -434,18 +429,13 @@ fn decor_grouped_null_matches_scalar_reference_for_mixed_sizes() {
                     stats.len(),
                     ScoreType::Std,
                 );
-                update_decor_null_count(count, rand_es, w.es);
+                count.record(rand_es, w.es);
             }
         }
 
         for (&work_idx, count) in group.work_indices.iter().zip(counts) {
             let w = &mut work[work_idx];
-            w.n_le_es += count.n_le_es;
-            w.n_ge_es += count.n_ge_es;
-            w.n_le_zero += count.n_le_zero;
-            w.n_ge_zero += count.n_ge_zero;
-            w.le_zero_sum += count.le_zero_sum;
-            w.ge_zero_sum += count.ge_zero_sum;
+            w.null.merge(&count);
         }
     }
 
@@ -458,19 +448,7 @@ fn decor_grouped_null_matches_scalar_reference_for_mixed_sizes() {
             &[w.es],
             ScoreType::Std,
         );
-        assert_eq!(
-            DecorNullCounts {
-                n_le_es: w.n_le_es,
-                n_ge_es: w.n_ge_es,
-                n_le_zero: w.n_le_zero,
-                n_ge_zero: w.n_ge_zero,
-                le_zero_sum: w.le_zero_sum,
-                ge_zero_sum: w.ge_zero_sum,
-            },
-            expected[0],
-            "{}",
-            w.pathway_name
-        );
+        assert_eq!(w.null, expected[0], "{}", w.pathway_name);
     }
 }
 
@@ -489,12 +467,7 @@ fn test_working(
         penalty,
         es,
         peak_idx,
-        n_le_es: 0,
-        n_ge_es: 0,
-        n_le_zero: 0,
-        n_ge_zero: 0,
-        le_zero_sum: 0.0,
-        ge_zero_sum: 0.0,
+        null: NullTally::default(),
         nes: None,
         p_value: f64::NAN,
         padj: None,

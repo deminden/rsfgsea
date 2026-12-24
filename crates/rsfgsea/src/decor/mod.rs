@@ -13,13 +13,14 @@ use crate::algo_support::{
     warn_prepare_stats,
 };
 use crate::core::{DecorOptions, EnrichmentResult, Pathway, RankedList};
+use crate::fastgsea_compat::NullTally;
 use crate::options::FgseaOptions;
 use crate::rng_compat::{RLecuyerCmrgSeedCompat, RSampleKind, RUniform};
 use anyhow::Result;
 use rayon::prelude::*;
 use score::{
-    DecorBatchScratch, DecorNullCounts, DecorRuntimeSizeGroup, calculate_es_decor_prechecked,
-    update_decor_batched_counts, update_decor_null_count,
+    DecorBatchScratch, DecorRuntimeSizeGroup, calculate_es_decor_prechecked,
+    update_decor_batched_counts,
 };
 use std::collections::{BTreeMap, HashMap};
 use tail::{decor_pathway_seed, run_decor_adaptive_tail, run_decor_multilevel_tail};
@@ -42,12 +43,7 @@ struct DecorWorking {
     penalty: Vec<f64>,
     es: f64,
     peak_idx: usize,
-    n_le_es: usize,
-    n_ge_es: usize,
-    n_le_zero: usize,
-    n_ge_zero: usize,
-    le_zero_sum: f64,
-    ge_zero_sum: f64,
+    null: NullTally,
     nes: Option<f64>,
     p_value: f64,
     padj: Option<f64>,
@@ -106,12 +102,7 @@ pub fn run_decor(
                 penalty,
                 es,
                 peak_idx,
-                n_le_es: 0,
-                n_ge_es: 0,
-                n_le_zero: 0,
-                n_ge_zero: 0,
-                le_zero_sum: 0.0,
-                ge_zero_sum: 0.0,
+                null: NullTally::default(),
                 nes: None,
                 p_value: f64::NAN,
                 padj: None,
@@ -140,7 +131,7 @@ pub fn run_decor(
             .enumerate()
             .map(|(group_idx, group)| {
                 let n_pathways = group.work_indices.len();
-                let mut counts = vec![DecorNullCounts::default(); n_pathways];
+                let mut counts = vec![NullTally::default(); n_pathways];
                 let mut rng =
                     RLecuyerCmrgSeedCompat::from_r_set_seed(decor_pathway_seed(seed, group.size));
                 let mut scratch = DecorBatchScratch::default();
@@ -175,7 +166,7 @@ pub fn run_decor(
                                 n_total,
                                 score_type,
                             );
-                            update_decor_null_count(count, rand_es, w.es);
+                            count.record(rand_es, w.es);
                         }
                     }
                 }
@@ -186,13 +177,7 @@ pub fn run_decor(
         for (group_idx, counts) in grouped_counts {
             let group = &runtime_groups[group_idx];
             for (&work_idx, counts) in group.work_indices.iter().zip(counts) {
-                let w = &mut work[work_idx];
-                w.n_le_es = counts.n_le_es;
-                w.n_ge_es = counts.n_ge_es;
-                w.n_le_zero = counts.n_le_zero;
-                w.n_ge_zero = counts.n_ge_zero;
-                w.le_zero_sum = counts.le_zero_sum;
-                w.ge_zero_sum = counts.ge_zero_sum;
+                work[work_idx].null = counts;
             }
         }
     }
@@ -201,26 +186,30 @@ pub fn run_decor(
     let mut mode_fraction_vec = vec![0u64; work.len()];
 
     for (idx, w) in work.iter_mut().enumerate() {
-        let le_zero_mean = if w.n_le_zero > 0 {
-            w.le_zero_sum / w.n_le_zero as f64
+        let le_zero_mean = if w.null.le_zero > 0 {
+            w.null.le_zero_sum / w.null.le_zero as f64
         } else {
             0.0
         };
-        let ge_zero_mean = if w.n_ge_zero > 0 {
-            w.ge_zero_sum / w.n_ge_zero as f64
+        let ge_zero_mean = if w.null.ge_zero > 0 {
+            w.null.ge_zero_sum / w.null.ge_zero as f64
         } else {
             0.0
         };
         w.nes = compute_nes(w.es, score_type, le_zero_mean, ge_zero_mean);
         if w.nes.is_some() {
-            let p_le = (w.n_le_es + 1) as f64 / (w.n_le_zero + 1) as f64;
-            let p_ge = (w.n_ge_es + 1) as f64 / (w.n_ge_zero + 1) as f64;
+            let p_le = (w.null.le_es + 1) as f64 / (w.null.le_zero + 1) as f64;
+            let p_ge = (w.null.ge_es + 1) as f64 / (w.null.ge_zero + 1) as f64;
             w.p_value = p_le.min(p_ge).max(eps);
         }
         let n_more_extreme =
-            selected_tail_count(score_type, w.es, w.n_le_es as u64, w.n_ge_es as u64);
-        let mode_fraction =
-            mode_fraction_count(score_type, w.es, w.n_le_zero as u64, w.n_ge_zero as u64);
+            selected_tail_count(score_type, w.es, w.null.le_es as u64, w.null.ge_es as u64);
+        let mode_fraction = mode_fraction_count(
+            score_type,
+            w.es,
+            w.null.le_zero as u64,
+            w.null.ge_zero as u64,
+        );
         n_more_extreme_vec[idx] = n_more_extreme;
         mode_fraction_vec[idx] = mode_fraction;
         w.log2err = if w.p_value.is_finite() && mode_fraction > 0 {
