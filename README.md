@@ -187,7 +187,8 @@ print(res[, c("pathway", "nes", "pval")])
 Notes:
 - installing from a checkout downloads the Rust dependencies; the R source tarball attached to
   each GitHub release bundles them for offline installs
-- Rust 1.97.1 or newer is required
+- Rust 1.97.1 or newer is required; on Windows use 1.97.1 to 1.100.0 and set `RUSTUP_TOOLCHAIN=1.100.0`
+  in a checkout, because Rtools45 cannot link newer versions correctly
 - default installs are CPU-only
 - local GPU builds are available with `RSFGSEAR_ENABLE_GPU=1 R CMD INSTALL r-pkg/rsfgseaR`
 - `pathways` can be a named list or a GMT path, and `stats` can be a named numeric vector or a ranked-list file path

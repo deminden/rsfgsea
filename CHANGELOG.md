@@ -20,7 +20,9 @@
   The old functions still work and are marked deprecated.
 - The CLI, Python, and R check options with the same code. Some error messages are worded
   differently.
-- Development and CI use Rust 1.101.0. The minimum supported version stays 1.97.1.
+- Development and CI use Rust 1.101.0. The minimum supported version stays 1.97.1. The R package on
+  Windows needs Rust 1.100 or older for as long as Rtools has Binutils below 2.44; the install stops
+  with instructions otherwise.
 - Dependencies are updated to their latest stable releases, including wgpu 31, pyo3 0.30, and
   special 0.14.
 - `vendor.tar.xz`, the offline Cargo bundle of the R package, is built in CI instead of being
