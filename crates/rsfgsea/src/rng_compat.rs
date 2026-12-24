@@ -6,6 +6,8 @@ use crate::keyword::keyword_enum;
 #[derive(Clone)]
 pub struct Mt19937Compat {
     mt: [u32; 624],
+    /// Output of the current state, tempered in one go.
+    out: [u32; 624],
     idx: usize,
 }
 
@@ -35,15 +37,25 @@ impl Mt19937Compat {
                 .wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30))
                 .wrapping_add(i as u32);
         }
-        Self { mt, idx: 624 }
+        Self::from_state(mt)
     }
 
+    fn from_state(mt: [u32; 624]) -> Self {
+        Self {
+            mt,
+            out: [0; 624],
+            idx: 624,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
     fn twist(&mut self) {
         const N: usize = 624;
         const M: usize = 397;
         let mix = |high: u32, low: u32| {
             let y = (high & 0x8000_0000) | (low & 0x7FFF_FFFF);
-            (y >> 1) ^ if y & 1 == 0 { 0 } else { 0x9908_B0DF }
+            (y >> 1) ^ ((y & 1).wrapping_neg() & 0x9908_B0DF)
         };
         let mt = &mut self.mt;
         for i in 0..N - M {
@@ -53,6 +65,13 @@ impl Mt19937Compat {
             mt[i] = mt[i + M - N] ^ mix(mt[i], mt[i + 1]);
         }
         mt[N - 1] = mt[M - 1] ^ mix(mt[N - 1], mt[0]);
+        for (out, &state) in self.out.iter_mut().zip(self.mt.iter()) {
+            let mut y = state;
+            y ^= y >> 11;
+            y ^= (y << 7) & 0x9D2C_5680;
+            y ^= (y << 15) & 0xEFC6_0000;
+            *out = y ^ (y >> 18);
+        }
         self.idx = 0;
     }
 
@@ -61,13 +80,8 @@ impl Mt19937Compat {
         if self.idx >= 624 {
             self.twist();
         }
-        let mut y = self.mt[self.idx];
+        let y = self.out[self.idx];
         self.idx += 1;
-
-        y ^= y >> 11;
-        y ^= (y << 7) & 0x9D2C_5680;
-        y ^= (y << 15) & 0xEFC6_0000;
-        y ^= y >> 18;
         y
     }
 }
@@ -180,7 +194,7 @@ impl RMt19937SeedCompat {
 
         let mut mt = [0u32; 624];
         mt.copy_from_slice(&i_seed[1..]);
-        Self(Mt19937Compat { mt, idx: 624 })
+        Self(Mt19937Compat::from_state(mt))
     }
 }
 
