@@ -1,3 +1,9 @@
+use super::compat::*;
+use super::enrichment::*;
+use super::model::*;
+use super::signature::*;
+use super::smoothing::*;
+use super::tail::*;
 use super::*;
 use crate::io::{read_gmt, read_ranked_list};
 use serde::Deserialize;
@@ -648,8 +654,7 @@ fn mpmath_gammacdf_matches_tail_trace_exact_bits() {
         .collect::<Vec<_>>();
     assert!(sampled.len() >= 10);
     for row in sampled {
-        let observed =
-            crate::blitz_mpmath::gammacdf(row.x, row.alpha, row.beta, row.deep_accuracy).unwrap();
+        let observed = mpmath::gammacdf(row.x, row.alpha, row.beta, row.deep_accuracy).unwrap();
         assert_f64_bits(
             &format!("{} gamma_prob", row.case),
             observed.cdf,
@@ -667,11 +672,11 @@ fn mpmath_gammacdf_matches_tail_trace_exact_bits() {
 fn blitz_tail_probability_matches_trace_exact_bits() {
     for row in read_tail_trace() {
         let branch = match row.branch.as_str() {
-            "pos" => crate::blitz_mpmath::TailBranch::Positive,
-            "neg" => crate::blitz_mpmath::TailBranch::Negative,
+            "pos" => mpmath::TailBranch::Positive,
+            "neg" => mpmath::TailBranch::Negative,
             other => panic!("unknown tail trace branch {other}"),
         };
-        let observed = crate::blitz_mpmath::tail_probability(
+        let observed = mpmath::tail_probability(
             branch,
             row.x,
             row.alpha,
@@ -705,8 +710,8 @@ fn blitz_tail_probability_matches_trace_exact_bits() {
         );
         assert_f64_bits(&format!("{} pval", row.case), observed.p_value, row.pval);
         let nes = match branch {
-            crate::blitz_mpmath::TailBranch::Positive => normal_isf(observed.prob_two_tailed),
-            crate::blitz_mpmath::TailBranch::Negative => {
+            mpmath::TailBranch::Positive => normal_isf(observed.prob_two_tailed),
+            mpmath::TailBranch::Negative => {
                 let mut nes = -normal_isf(observed.prob_two_tailed);
                 if nes == 0.0 {
                     nes = -0.0;

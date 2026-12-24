@@ -1,5 +1,8 @@
+use super::cache::*;
+use super::score::*;
 use super::*;
 use crate::algo::calculate_es_fgsea;
+use crate::core::*;
 use tempfile::tempdir;
 
 fn assert_close(actual: f64, expected: f64) {
@@ -503,13 +506,13 @@ fn test_working(
 fn cache_build_write_read_validate_round_trip() {
     let dir = tempdir().unwrap();
     let expr = dir.path().join("expression.tsv");
-    fs::write(
+    std::fs::write(
             &expr,
             "gene\ts1\ts2\ts3\ts4\nA\t1\t2\t3\t4\nB\t1.1\t2.1\t3.1\t4.1\nC\t4\t3\t2\t1\nE\t1\t1\t1\t1\n",
         )
         .unwrap();
     let gmt = dir.path().join("test.gmt");
-    fs::write(&gmt, "PW\tdesc\tA\tB\tC\tE\n").unwrap();
+    std::fs::write(&gmt, "PW\tdesc\tA\tB\tC\tE\n").unwrap();
     let expected = DecorCacheExpectedMetadata {
         gmt_sha256: file_sha256(&gmt).unwrap(),
         expression_sha256: Some(file_sha256(&expr).unwrap()),
