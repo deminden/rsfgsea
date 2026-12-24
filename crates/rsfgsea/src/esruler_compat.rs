@@ -145,10 +145,10 @@ impl Gsea {
     }
 }
 
-pub fn calc_es(ranks: &[i64], p: &[usize], ns_opt: Option<i64>) -> Score {
+pub fn calc_es(ranks: &[i64], p: &[u32], ns_opt: Option<i64>) -> Score {
     let n = ranks.len() as i64;
     let k = p.len() as i64;
-    let ns = ns_opt.unwrap_or_else(|| p.iter().map(|&pos| ranks[pos]).sum());
+    let ns = ns_opt.unwrap_or_else(|| p.iter().map(|&pos| ranks[pos as usize]).sum());
 
     let mut res = Score {
         ns,
@@ -165,7 +165,7 @@ pub fn calc_es(ranks: &[i64], p: &[usize], ns_opt: Option<i64>) -> Score {
         if res.abs() < cur.abs() {
             res = cur;
         }
-        cur.coef_ns += ranks[pos_u];
+        cur.coef_ns += ranks[pos_u as usize];
         if res.abs() < cur.abs() {
             res = cur;
         }
@@ -175,10 +175,10 @@ pub fn calc_es(ranks: &[i64], p: &[usize], ns_opt: Option<i64>) -> Score {
     res
 }
 
-pub fn calc_positive_es(ranks: &[i64], p: &[usize], ns_opt: Option<i64>) -> Score {
+pub fn calc_positive_es(ranks: &[i64], p: &[u32], ns_opt: Option<i64>) -> Score {
     let n = ranks.len() as i64;
     let k = p.len() as i64;
-    let ns = ns_opt.unwrap_or_else(|| p.iter().map(|&pos| ranks[pos]).sum());
+    let ns = ns_opt.unwrap_or_else(|| p.iter().map(|&pos| ranks[pos as usize]).sum());
 
     let mut res = Score {
         ns,
@@ -191,7 +191,7 @@ pub fn calc_positive_es(ranks: &[i64], p: &[usize], ns_opt: Option<i64>) -> Scor
 
     for &pos_u in p {
         let pos = pos_u as i64;
-        cur.coef_ns += ranks[pos_u];
+        cur.coef_ns += ranks[pos_u as usize];
         cur.coef_const += pos - last - 1;
         if cur > res {
             res = cur;
@@ -248,18 +248,132 @@ struct Level {
     bound: Gsea,
 }
 
+/// Where each chunk of a sorted sample ends, shared by all samples of a level.
+#[derive(Clone, Debug, Default)]
+struct ChunkLayout {
+    /// First position after each chunk.
+    ends: Vec<u32>,
+    /// Chunk of every position.
+    chunk_of: Vec<u16>,
+}
+
+impl ChunkLayout {
+    fn new(ends: Vec<u32>) -> Self {
+        let mut chunk_of = Vec::with_capacity(ends.last().map_or(0, |&end| end as usize));
+        for (chunk, &end) in ends.iter().enumerate() {
+            // Equal medians leave chunks empty, so `end` may be behind already.
+            chunk_of.resize(chunk_of.len().max(end as usize), chunk as u16);
+        }
+        Self { ends, chunk_of }
+    }
+}
+
+/// One sample, split into chunks so that a swap touches few positions.
+///
+/// Chunk `c` holds `lens[c]` sorted positions from `c * capacity` on.
 #[derive(Clone, Debug)]
 struct SampleChunks {
-    chunk_sum: Vec<i64>,
-    chunks: Vec<Vec<usize>>,
+    capacity: usize,
+    positions: Vec<u32>,
+    lens: Vec<usize>,
+    sums: Vec<i64>,
+    /// Sum of the ranks of all positions.
+    ns: i64,
+    hash: u64,
 }
 
 impl SampleChunks {
-    fn new(chunks_number: usize) -> Self {
-        Self {
-            chunk_sum: vec![0; chunks_number],
-            chunks: vec![Vec::new(); chunks_number],
+    fn new(sample: &[u32], layout: &ChunkLayout, ranks: &[i64], hashes: &[u64]) -> Self {
+        let n_chunks = layout.ends.len();
+        let mut lens = vec![0usize; n_chunks];
+        for &pos in sample {
+            lens[layout.chunk_of[pos as usize] as usize] += 1;
         }
+        // Leave room for growth. `insert` widens every chunk when one is full.
+        let capacity = lens.iter().copied().max().unwrap_or(0) + 8;
+        let mut chunks = Self {
+            capacity,
+            positions: vec![0; capacity * n_chunks],
+            lens,
+            sums: vec![0; n_chunks],
+            ns: 0,
+            hash: 0,
+        };
+        let mut rest = sample;
+        for c in 0..n_chunks {
+            let (chunk, tail) = rest.split_at(chunks.lens[c]);
+            chunks.positions[c * capacity..][..chunk.len()].copy_from_slice(chunk);
+            rest = tail;
+            for &pos in chunk {
+                chunks.sums[c] += ranks[pos as usize];
+                chunks.hash ^= hashes[pos as usize];
+            }
+            chunks.ns += chunks.sums[c];
+        }
+        chunks
+    }
+
+    #[inline(always)]
+    fn chunk(&self, c: usize) -> &[u32] {
+        &self.positions[c * self.capacity..][..self.lens[c]]
+    }
+
+    fn write_sample(&self, sample: &mut Vec<u32>) {
+        sample.clear();
+        for c in 0..self.lens.len() {
+            sample.extend_from_slice(self.chunk(c));
+        }
+    }
+
+    /// Chunk and offset of the `index`-th smallest position.
+    #[inline(always)]
+    fn locate(&self, mut index: usize) -> (usize, usize) {
+        let mut c = 0;
+        while index >= self.lens[c] {
+            index -= self.lens[c];
+            c += 1;
+        }
+        (c, index)
+    }
+
+    #[inline(always)]
+    fn remove(&mut self, c: usize, offset: usize) {
+        let len = self.lens[c];
+        let slots = &mut self.positions[c * self.capacity..][..len];
+        slots.copy_within(offset + 1.., offset);
+        self.lens[c] = len - 1;
+    }
+
+    #[inline(always)]
+    fn insert(&mut self, c: usize, offset: usize, pos: u32) {
+        if self.lens[c] == self.capacity {
+            self.widen();
+        }
+        let len = self.lens[c];
+        let slots = &mut self.positions[c * self.capacity..][..=len];
+        slots.copy_within(offset..len, offset + 1);
+        slots[offset] = pos;
+        self.lens[c] = len + 1;
+    }
+
+    #[cold]
+    fn widen(&mut self) {
+        let capacity = self.capacity * 2;
+        let mut positions = vec![0; capacity * self.lens.len()];
+        for c in 0..self.lens.len() {
+            positions[c * capacity..][..self.lens[c]].copy_from_slice(self.chunk(c));
+        }
+        self.capacity = capacity;
+        self.positions = positions;
+    }
+
+    /// Apply a swap to the running totals.
+    #[inline(always)]
+    fn retotal(&mut self, from: (usize, i64, u64), to: (usize, i64, u64)) {
+        self.sums[from.0] -= from.1;
+        self.sums[to.0] += to.1;
+        self.ns += to.1 - from.1;
+        self.hash ^= from.2 ^ to.2;
     }
 }
 
@@ -270,10 +384,8 @@ pub struct EsRulerCompat {
     sample_size: usize,
     pathway_size: usize,
     moves_scale: f64,
-    current_samples: Vec<Vec<usize>>,
+    current_samples: Vec<Vec<u32>>,
     levels: Vec<Level>,
-    chunk_last_element: Vec<usize>,
-    chunks_number: usize,
 }
 
 impl EsRulerCompat {
@@ -286,15 +398,13 @@ impl EsRulerCompat {
             moves_scale,
             current_samples: vec![Vec::new(); sample_size],
             levels: Vec::new(),
-            chunk_last_element: Vec::new(),
-            chunks_number: 0,
         }
     }
 
-    fn calc_hash(&self, sample: &[usize]) -> u64 {
+    fn calc_hash(&self, sample: &[u32]) -> u64 {
         let mut res = 0_u64;
         for &i in sample {
-            res ^= self.gene_hashes[i];
+            res ^= self.gene_hashes[i as usize];
         }
         res
     }
@@ -358,7 +468,7 @@ impl EsRulerCompat {
         }
         self.levels.push(level);
 
-        let mut new_sets: Vec<Vec<usize>> = Vec::with_capacity(self.sample_size);
+        let mut new_sets: Vec<Vec<u32>> = Vec::with_capacity(self.sample_size);
         for _ in 0..start_from {
             let ind = uid_wrapper(0, self.sample_size - start_from - 1, rng) + start_from;
             new_sets.push(self.current_samples[stats[ind].2].clone());
@@ -382,14 +492,12 @@ impl EsRulerCompat {
         for sample_id in 0..self.sample_size {
             let mut s = combination(0, self.ranks.len() - 1, self.pathway_size, &mut rng);
             s.sort_unstable();
-            self.current_samples[sample_id] = s;
+            self.current_samples[sample_id] = s.into_iter().map(|pos| pos as u32).collect();
         }
 
         self.resample_genesets(&mut rng);
 
-        self.chunks_number = ((self.pathway_size as f64).sqrt() as usize).max(1);
-        self.chunk_last_element = vec![0usize; self.chunks_number];
-        self.chunk_last_element[self.chunks_number - 1] = self.ranks.len();
+        let n_chunks = ((k as f64).sqrt() as usize).max(1);
 
         let need_es = Score {
             ns: Score::max_ns(),
@@ -412,34 +520,24 @@ impl EsRulerCompat {
                 break;
             }
 
-            let mut median_buf = vec![0usize; self.sample_size];
-            for i in 0..(self.chunks_number - 1) {
-                let pos = (0..=i)
-                    .map(|j| (self.pathway_size + j) / self.chunks_number)
-                    .sum::<usize>();
-                for j in 0..self.sample_size {
-                    median_buf[j] = self.current_samples[j][pos];
+            // Chunks end at the median position of evenly spaced sample members.
+            let mut ends = vec![n as u32; n_chunks];
+            let mut median_buf = vec![0u32; self.sample_size];
+            let mut member = 0;
+            for (i, end) in ends[..n_chunks - 1].iter_mut().enumerate() {
+                member += (k + i) / n_chunks;
+                for (slot, sample) in median_buf.iter_mut().zip(&self.current_samples) {
+                    *slot = sample[member];
                 }
-                median_buf.select_nth_unstable(self.sample_size / 2);
-                self.chunk_last_element[i] = median_buf[self.sample_size / 2];
+                *end = *median_buf.select_nth_unstable(self.sample_size / 2).1;
             }
-
-            let mut samples_chunks: Vec<SampleChunks> = (0..self.sample_size)
-                .map(|_| SampleChunks::new(self.chunks_number))
+            let layout = ChunkLayout::new(ends);
+            let mut samples_chunks: Vec<SampleChunks> = self
+                .current_samples
+                .iter()
+                .map(|sample| SampleChunks::new(sample, &layout, &self.ranks, &self.gene_hashes))
                 .collect();
-
-            for i in 0..self.sample_size {
-                let mut cnt = 0usize;
-                for &pos in &self.current_samples[i] {
-                    while cnt < self.chunk_last_element.len() && self.chunk_last_element[cnt] <= pos
-                    {
-                        cnt += 1;
-                    }
-                    let c = cnt.min(self.chunk_last_element.len() - 1);
-                    samples_chunks[i].chunks[c].push(pos);
-                    samples_chunks[i].chunk_sum[c] += self.ranks[pos];
-                }
-            }
+            let bound = self.levels.last().unwrap().bound;
 
             let mut n_iterations = 0;
             let mut n_accepted = 0;
@@ -448,25 +546,20 @@ impl EsRulerCompat {
                     as i32;
 
             while n_accepted < need_accepted {
-                for chunk in samples_chunks.iter_mut().take(self.sample_size) {
-                    let moves =
-                        self.perturbate(k, chunk, self.levels.last().unwrap().bound, &mut rng);
-                    n_accepted += moves;
+                for chunks in &mut samples_chunks {
+                    n_accepted += self.perturbate(&layout, chunks, bound, &mut rng);
                 }
                 n_iterations += 1;
             }
 
             for _ in 0..n_iterations {
-                for chunk in samples_chunks.iter_mut().take(self.sample_size) {
-                    self.perturbate(k, chunk, self.levels.last().unwrap().bound, &mut rng);
+                for chunks in &mut samples_chunks {
+                    self.perturbate(&layout, chunks, bound, &mut rng);
                 }
             }
 
-            for (i, chunk) in samples_chunks.iter().enumerate().take(self.sample_size) {
-                self.current_samples[i].clear();
-                for c in &chunk.chunks {
-                    self.current_samples[i].extend_from_slice(c);
-                }
+            for (sample, chunks) in self.current_samples.iter_mut().zip(&samples_chunks) {
+                chunks.write_sample(sample);
             }
 
             let last_size = self.levels.len();
@@ -546,177 +639,129 @@ impl EsRulerCompat {
     }
 
     /// Propose `max(k / 10, 1)` swaps and return how many were accepted.
+    ///
+    /// A swap is accepted when the sample still scores above `bound`.
     fn perturbate(
         &self,
-        k: usize,
-        sample_chunks: &mut SampleChunks,
+        layout: &ChunkLayout,
+        sample: &mut SampleChunks,
         bound: Gsea,
         rng: &mut Mt19937Compat,
     ) -> i32 {
-        let need_iters = ((k as f64 * 0.1) as i32).max(1);
         let n = self.ranks.len();
+        let k = self.pathway_size;
+        let need_iters = ((k as f64 * 0.1) as i32).max(1);
+        let nk_diff = (n - k) as i64;
+        let ranks = self.ranks.as_slice();
 
-        let mut ns = 0_i64;
-        let mut cur_hash = 0_u64;
-        for ch in &sample_chunks.chunks {
-            for &pos in ch {
-                ns += self.ranks[pos];
-                cur_hash ^= self.gene_hashes[pos];
+        // A position whose prefix scored above the bound before. Its prefix
+        // is updated with every swap and usually still passes.
+        struct Witness {
+            pos: u32,
+            coef_ns: i64,
+            coef_const: i64,
+        }
+        impl Witness {
+            #[inline(always)]
+            fn swap(&mut self, removed: (u32, i64), added: (u32, i64)) {
+                if removed.0 < self.pos {
+                    self.coef_const += 1;
+                    self.coef_ns -= removed.1;
+                }
+                if added.0 < self.pos {
+                    self.coef_const -= 1;
+                    self.coef_ns += added.1;
+                }
             }
         }
-
-        let mut cand_val: isize = -1;
-        let mut has_cand = false;
-        let mut cand_x = 0_i64;
-        let mut cand_y = 0_i64;
+        let mut witness: Option<Witness> = None;
 
         let mut moves = 0_i32;
-
-        let nk_diff = (n - k) as i64;
         for _ in 0..need_iters {
             let old_ind = uid_wrapper(0, k - 1, rng);
+            let (old_chunk, old_offset) = sample.locate(old_ind);
+            let old_pos = sample.chunk(old_chunk)[old_offset];
 
-            // Find chunk containing old_ind using cumulative lengths.
-            let mut old_chunk_ind = 0usize;
-            let old_ind_in_chunk: usize;
-            let old_val: usize;
-            {
-                let mut tmp = old_ind;
-                while {
-                    let chunk_len = sample_chunks.chunks[old_chunk_ind].len();
-                    if tmp < chunk_len {
-                        false
-                    } else {
-                        tmp -= chunk_len;
-                        old_chunk_ind += 1;
-                        true
-                    }
-                } {}
-                old_ind_in_chunk = tmp;
-                old_val = sample_chunks.chunks[old_chunk_ind][old_ind_in_chunk];
-            }
-
-            let new_val = uid_wrapper(0, n - 1, rng);
-            let new_chunk_ind = self.chunk_last_element.partition_point(|&x| x <= new_val);
-            let new_chunk = new_chunk_ind.min(sample_chunks.chunks.len() - 1);
-            let insert_pos = match sample_chunks.chunks[new_chunk].binary_search(&new_val) {
-                Ok(pos) => pos,
-                Err(pos) => pos,
-            };
-
-            if insert_pos < sample_chunks.chunks[new_chunk].len()
-                && sample_chunks.chunks[new_chunk][insert_pos] == new_val
-            {
-                if new_val == old_val {
-                    moves += 1;
-                }
+            let new_pos = uid_wrapper(0, n - 1, rng) as u32;
+            let new_chunk = layout.chunk_of[new_pos as usize] as usize;
+            let chunk = sample.chunk(new_chunk);
+            let mut new_offset = chunk.iter().map(|&pos| usize::from(pos < new_pos)).sum();
+            if chunk.get(new_offset) == Some(&new_pos) {
+                moves += i32::from(new_pos == old_pos);
                 continue;
             }
 
-            sample_chunks.chunks[old_chunk_ind].remove(old_ind_in_chunk);
-            let adj_insert = if old_chunk_ind == new_chunk && old_ind_in_chunk < insert_pos {
-                insert_pos - 1
-            } else {
-                insert_pos
-            };
-            sample_chunks.chunks[new_chunk].insert(adj_insert, new_val);
-
-            ns = ns - self.ranks[old_val] + self.ranks[new_val];
-            cur_hash ^= self.gene_hashes[old_val] ^ self.gene_hashes[new_val];
-            sample_chunks.chunk_sum[old_chunk_ind] -= self.ranks[old_val];
-            sample_chunks.chunk_sum[new_chunk] += self.ranks[new_val];
-
-            let strictly = cur_hash <= bound.hash;
-
-            if has_cand && old_val as isize == cand_val {
-                has_cand = false;
+            sample.remove(old_chunk, old_offset);
+            if old_chunk == new_chunk && old_offset < new_offset {
+                new_offset -= 1;
             }
-            if has_cand {
-                if (old_val as i64) < cand_val as i64 {
-                    cand_x += 1;
-                    cand_y -= self.ranks[old_val];
-                }
-                if (new_val as i64) < cand_val as i64 {
-                    cand_x -= 1;
-                    cand_y += self.ranks[new_val];
-                }
+            sample.insert(new_chunk, new_offset, new_pos);
+
+            let (old_rank, new_rank) = (ranks[old_pos as usize], ranks[new_pos as usize]);
+            let old_part = (old_chunk, old_rank, self.gene_hashes[old_pos as usize]);
+            let new_part = (new_chunk, new_rank, self.gene_hashes[new_pos as usize]);
+            sample.retotal(old_part, new_part);
+
+            witness = witness.filter(|w| w.pos != old_pos);
+            if let Some(w) = &mut witness {
+                w.swap((old_pos, old_rank), (new_pos, new_rank));
             }
 
-            let above_bound = BoundTest::new(ns, nk_diff, bound.score, strictly);
-            if has_cand && above_bound.passes(cand_y, cand_x) {
+            let strictly = sample.hash <= bound.hash;
+            let above_bound = BoundTest::new(sample.ns, nk_diff, bound.score, strictly);
+            if let Some(w) = &witness
+                && above_bound.passes(w.coef_ns, w.coef_const)
+            {
                 moves += 1;
                 continue;
             }
 
-            let mut cur_x = 0_i64;
-            let mut cur_y = 0_i64;
-            let mut ok = false;
-            let mut last = -1_i64;
-
-            for i in 0..sample_chunks.chunks.len() {
-                if !above_bound.passes(cur_y + sample_chunks.chunk_sum[i], cur_x) {
-                    cur_y += sample_chunks.chunk_sum[i];
-                    cur_x += (self.chunk_last_element[i] as i64)
-                        - last
-                        - 1
-                        - (sample_chunks.chunks[i].len() as i64);
-                    last = self.chunk_last_element[i] as i64 - 1;
-                } else {
-                    for &pos in &sample_chunks.chunks[i] {
-                        cur_y += self.ranks[pos];
-                        cur_x += pos as i64 - last - 1;
-                        if above_bound.passes(cur_y, cur_x) {
-                            ok = true;
-                            has_cand = true;
-                            cand_x = cur_x;
-                            cand_y = cur_y;
-                            cand_val = pos as isize;
-                            break;
-                        }
-                        last = pos as i64;
-                    }
-                    if ok {
+            let mut coef_const = 0_i64;
+            let mut coef_ns = 0_i64;
+            let mut next = 0_i64;
+            let mut found = None;
+            for (c, (&end, &sum)) in layout.ends.iter().zip(&sample.sums).enumerate() {
+                let end = i64::from(end);
+                // Even with all its hits up front the chunk may stay below.
+                if !above_bound.passes(coef_ns + sum, coef_const) {
+                    coef_ns += sum;
+                    coef_const += end - next - sample.lens[c] as i64;
+                    next = end;
+                    continue;
+                }
+                for &pos in sample.chunk(c) {
+                    coef_ns += ranks[pos as usize];
+                    coef_const += i64::from(pos) - next;
+                    if above_bound.passes(coef_ns, coef_const) {
+                        found = Some(Witness {
+                            pos,
+                            coef_ns,
+                            coef_const,
+                        });
                         break;
                     }
-                    cur_x += self.chunk_last_element[i] as i64 - 1 - last;
-                    last = self.chunk_last_element[i] as i64 - 1;
+                    next = i64::from(pos) + 1;
                 }
+                if found.is_some() {
+                    break;
+                }
+                coef_const += end - next;
+                next = end;
             }
 
-            if !ok {
-                ns = ns - self.ranks[new_val] + self.ranks[old_val];
-                cur_hash ^= self.gene_hashes[new_val] ^ self.gene_hashes[old_val];
-
-                sample_chunks.chunk_sum[old_chunk_ind] += self.ranks[old_val];
-                sample_chunks.chunk_sum[new_chunk] -= self.ranks[new_val];
-
-                let remove_pos = match sample_chunks.chunks[new_chunk].binary_search(&new_val) {
-                    Ok(p) => p,
-                    Err(_) => {
-                        if has_cand {
-                            has_cand = false;
-                        }
-                        continue;
-                    }
-                };
-                sample_chunks.chunks[new_chunk].remove(remove_pos);
-                sample_chunks.chunks[old_chunk_ind].insert(old_ind_in_chunk, old_val);
-
-                if has_cand && new_val as isize == cand_val {
-                    has_cand = false;
-                }
-                if has_cand {
-                    if (old_val as i64) < cand_val as i64 {
-                        cand_x -= 1;
-                        cand_y += self.ranks[old_val];
-                    }
-                    if (new_val as i64) < cand_val as i64 {
-                        cand_x += 1;
-                        cand_y -= self.ranks[new_val];
-                    }
-                }
-            } else {
+            if found.is_some() {
+                witness = found;
                 moves += 1;
+                continue;
+            }
+
+            // Below the bound: undo the swap.
+            sample.remove(new_chunk, new_offset);
+            sample.insert(old_chunk, old_offset, old_pos);
+            sample.retotal(new_part, old_part);
+            witness = witness.filter(|w| w.pos != new_pos);
+            if let Some(w) = &mut witness {
+                w.swap((new_pos, new_rank), (old_pos, old_rank));
             }
         }
 
