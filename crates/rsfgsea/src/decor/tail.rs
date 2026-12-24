@@ -5,7 +5,7 @@ use super::score::calculate_es_decor_prechecked;
 use crate::algo_support::multilevel_error;
 use crate::core::ScoreType;
 use crate::esruler_compat::beta_mean_log;
-use crate::rng_compat::{Mt19937Compat, combination, uid_wrapper};
+use crate::rng_compat::{Mt19937Compat, UniformRange, combination, uid_wrapper};
 
 pub(super) const DECOR_MULTILEVEL_MAX_LEVELS: usize = 256;
 
@@ -246,11 +246,13 @@ fn decor_mix_tail_sample(
     let max_attempts = target_accepts.saturating_mul(k.max(8)).saturating_mul(16);
     let mut accepts = 0usize;
     let mut attempts = 0usize;
+    let slots = UniformRange::new(0, k - 1);
+    let positions = UniformRange::new(0, n_total - 1);
     while accepts < target_accepts && attempts < max_attempts {
         attempts += 1;
-        let old_slot = uid_wrapper(0, k - 1, rng);
+        let old_slot = slots.draw(rng);
         let old_value = sample.hits[old_slot];
-        let new_value = uid_wrapper(0, n_total - 1, rng);
+        let new_value = positions.draw(rng);
         let insert_at = match sample.hits.binary_search(&new_value) {
             Ok(_) if new_value != old_value => continue,
             Ok(slot) | Err(slot) => slot,
