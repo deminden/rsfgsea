@@ -578,6 +578,8 @@ impl DecorRuntimeSizeGroup {
             Vec::new()
         };
         if use_batched {
+            // Transpose per-pathway penalties into rank-major order.
+            #[allow(clippy::needless_range_loop)]
             for rank_idx in 0..size {
                 for &work_idx in &work_indices {
                     penalties_rank_major.push(work[work_idx].penalty[rank_idx]);

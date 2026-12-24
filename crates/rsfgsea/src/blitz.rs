@@ -1125,7 +1125,7 @@ fn scipy_hurwitz_zeta(n: i32, q: f64) -> f64 {
 }
 
 fn scipy_cephes_psi(mut x: f64) -> f64 {
-    const EULER: f64 = 0.577_215_664_901_532_9;
+    const EULER: f64 = std::f64::consts::EULER_GAMMA;
     let mut y = 0.0;
 
     if x.is_nan() || x == f64::INFINITY {
