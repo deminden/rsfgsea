@@ -22,7 +22,8 @@ For hybrid GPU support:
 cargo build --release --features gpu
 ```
 
-The binary will be at `target/release/rsfgsea`.
+The binary will be at `target/release/rsfgsea`. Building needs Rust 1.97.1 or newer; a repository
+checkout pins the toolchain it is tested with in `rust-toolchain.toml`.
 
 Or install using:
 
@@ -110,6 +111,11 @@ GMT:
 - multilevel sample size
 - default is `101`
 
+`--seed`
+
+- random seed; with the same seed, input, and options the output is the same for every `--nproc`
+- omit it for a fresh seed; blitz mode then uses `0`
+
 `--scoreType`
 
 - `std`: two-sided behavior
@@ -124,12 +130,15 @@ GMT:
 
 - Rayon worker count
 - `0` means default threadpool behavior
+- fgsea and decor runs use the workers for permutations as well as multilevel refinement
 - in blitz mode, `0` uses the blitz reference default of four calibration workers
 
 `--gpu`
 
 - enables the hybrid GPU path
 - currently only supported with `--mode fgsea`
+
+The aliases `--min-size`, `--sample-size`, `--score-type`, and `--gsea-param` are accepted too.
 
 Decor options:
 
@@ -139,7 +148,7 @@ Decor options:
 - `--decor-stringency`: optional numeric 0-100 convenience control that autoswitches calibrated presets
 - `--decor-cache-mode`: `auto`, `reuse`, or `rebuild`
 - `--decor-expression-format`: `auto` or `tsv`; CSV is parsed as an option but not implemented yet
-- `--decor-expression-has-header`: `true` or `false`, default `true`
+- `--decor-expression-has-header`: accepted without a value and already the default, so a header row is always expected
 - `--decor-tail-reliability adaptive`: experimental opt-in reliability pass for decor multilevel lower-tail results
 
 Decor presets:
@@ -166,8 +175,8 @@ Blitz options:
 - `--blitz-symmetric`: use one symmetric positive/negative null fit
 - `--blitz-no-center`: disable signature centering
 - `--blitz-signature-cache`: enable the in-process blitz null-model cache for repeated embedded CLI-style calls; ordinary one-shot CLI runs leave it off
-- `--blitz-accuracy`: normal-tail accuracy setting retained for blitz compatibility metadata, default `40`
-- `--blitz-deep-accuracy`: deep-tail accuracy setting retained for blitz compatibility metadata, default `50`
+- `--blitz-accuracy`: normal-tail accuracy setting, kept for interface compatibility only, default `40`
+- `--blitz-deep-accuracy`: decimal precision of the high-precision fallback for extreme tails, default `50`
 
 ## Typical Commands
 
@@ -348,6 +357,8 @@ practical baseline. Use `10000` only as a smoke tier, and use `1000000` for
 final tail/stress checks when runtime allows. The default `1000` is better
 treated as a quick execution check because p-value and FDR comparisons are
 dominated by Monte Carlo noise at that scale.
+
+Set `RSFGSEA_STAGE_TIMING=1` to print how long each stage of a classic CPU run took.
 
 The binary rejects `--gpu` with `--mode simple` or `--mode multilevel`.
 
