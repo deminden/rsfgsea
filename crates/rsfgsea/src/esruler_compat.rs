@@ -213,14 +213,17 @@ impl Witness {
     }
 }
 
-/// Positions moved at once when a chunk shifts.
-const SHIFT_LANES: usize = 8;
+/// Fills the slots behind a chunk. Larger than every position.
+const EMPTY: u32 = u32::MAX;
+
+/// Positions handled at once when a chunk is searched or shifts.
+const SHIFT_LANES: usize = 16;
 
 /// One sample, split into chunks so that a swap touches few positions.
 ///
-/// Chunk `c` holds `lens[c]` sorted positions from `c * stride` on. The last
-/// `SHIFT_LANES` slots of a stride are never used: shifts move whole blocks
-/// and may write a few meaningless values behind the chunk.
+/// Chunk `c` holds `lens[c]` sorted positions from `c * stride` on, followed by
+/// at least `SHIFT_LANES` slots of `EMPTY`. Searches and shifts work on whole
+/// blocks, so a typical chunk takes one step whatever its length.
 #[derive(Clone, Debug)]
 struct SampleChunks {
     stride: usize,
@@ -241,10 +244,10 @@ impl SampleChunks {
             lens[layout.chunk_of[pos as usize] as usize] += 1;
         }
         // Leave room for growth. `insert` widens every chunk when one is full.
-        let stride = lens.iter().copied().max().unwrap_or(0) + 2 * SHIFT_LANES;
+        let stride = lens.iter().copied().max().unwrap_or(0) + 3 * SHIFT_LANES;
         let mut chunks = Self {
             stride,
-            positions: vec![0; stride * n_chunks],
+            positions: vec![EMPTY; stride * n_chunks],
             lens,
             sums: vec![0; n_chunks],
             ns: 0,
@@ -279,13 +282,33 @@ impl SampleChunks {
 
     /// Chunk and offset of the `index`-th smallest position.
     #[inline(always)]
-    fn locate(&self, mut index: usize) -> (usize, usize) {
-        let mut c = 0;
-        while index >= self.lens[c] {
-            index -= self.lens[c];
-            c += 1;
+    fn locate(&self, index: usize) -> (usize, usize) {
+        // Visit every chunk: the place to stop is random, so a branch on it
+        // costs more than the few extra additions.
+        let (mut c, mut first, mut end) = (0, 0, 0);
+        for &len in &self.lens {
+            end += len;
+            let behind = end <= index;
+            c += usize::from(behind);
+            first = if behind { end } else { first };
         }
-        (c, index)
+        (c, index - first)
+    }
+
+    /// Number of positions below `pos` in chunk `c`.
+    #[inline(always)]
+    fn count_below(&self, c: usize, pos: u32) -> usize {
+        let slots = &self.positions[c * self.stride..][..self.stride];
+        let mut below = 0;
+        let mut at = 0;
+        loop {
+            let block: &[u32; SHIFT_LANES] = slots[at..].first_chunk().unwrap();
+            below += block.iter().map(|&x| u32::from(x < pos)).sum::<u32>();
+            at += SHIFT_LANES;
+            if at >= self.lens[c] {
+                return below as usize;
+            }
+        }
     }
 
     #[inline(always)]
@@ -293,29 +316,35 @@ impl SampleChunks {
         let len = self.lens[c];
         let slots = &mut self.positions[c * self.stride..][..self.stride];
         let mut at = offset;
-        while at + 1 < len {
+        loop {
             let block: [u32; SHIFT_LANES] = *slots[at + 1..].first_chunk().unwrap();
             *slots[at..].first_chunk_mut().unwrap() = block;
             at += SHIFT_LANES;
+            if at >= len {
+                break;
+            }
         }
         self.lens[c] = len - 1;
     }
 
     #[inline(always)]
     fn insert(&mut self, c: usize, offset: usize, pos: u32) {
-        if self.lens[c] + SHIFT_LANES >= self.stride {
+        if self.lens[c] + 2 * SHIFT_LANES >= self.stride {
             self.widen();
         }
         let len = self.lens[c];
         let slots = &mut self.positions[c * self.stride..][..self.stride];
         let mut at = offset;
         let mut block: [u32; SHIFT_LANES] = *slots[at..].first_chunk().unwrap();
-        while at < len {
+        loop {
             // Read the next block before this one lands on its first slot.
-            let next = slots[at + SHIFT_LANES..].first_chunk().copied();
+            let next: [u32; SHIFT_LANES] = *slots[at + SHIFT_LANES..].first_chunk().unwrap();
             *slots[at + 1..].first_chunk_mut().unwrap() = block;
-            block = next.unwrap_or_default();
+            block = next;
             at += SHIFT_LANES;
+            if at >= len {
+                break;
+            }
         }
         slots[offset] = pos;
         self.lens[c] = len + 1;
@@ -324,7 +353,7 @@ impl SampleChunks {
     #[cold]
     fn widen(&mut self) {
         let stride = self.stride * 2;
-        let mut positions = vec![0; stride * self.lens.len()];
+        let mut positions = vec![EMPTY; stride * self.lens.len()];
         for c in 0..self.lens.len() {
             positions[c * stride..][..self.lens[c]].copy_from_slice(self.chunk(c));
         }
@@ -613,9 +642,8 @@ impl EsRulerCompat {
 
             let new_pos = positions.draw(rng) as u32;
             let new_chunk = layout.chunk_of[new_pos as usize] as usize;
-            let chunk = sample.chunk(new_chunk);
-            let mut new_offset = chunk.iter().map(|&pos| usize::from(pos < new_pos)).sum();
-            if chunk.get(new_offset) == Some(&new_pos) {
+            let mut new_offset = sample.count_below(new_chunk, new_pos);
+            if sample.positions[new_chunk * sample.stride + new_offset] == new_pos {
                 moves += i32::from(new_pos == old_pos);
                 continue;
             }
@@ -739,7 +767,7 @@ mod compare_raw_tests {
                 match expected.binary_search(&pos) {
                     Err(at) if grow => {
                         let c = layout.chunk_of[pos as usize] as usize;
-                        let offset = chunks.chunk(c).partition_point(|&other| other < pos);
+                        let offset = chunks.count_below(c, pos);
                         chunks.insert(c, offset, pos);
                         expected.insert(at, pos);
                     }
