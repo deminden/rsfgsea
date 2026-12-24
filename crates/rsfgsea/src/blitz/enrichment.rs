@@ -159,18 +159,49 @@ pub(super) fn enrichment_score_for_indices(
     }
 }
 
+/// Sorts distinct hits, with reusable buffers.
+#[derive(Default)]
+pub(super) struct HitOrder {
+    sorted: Vec<u32>,
+    /// One bit per gene, all zero between calls.
+    marks: Vec<u64>,
+}
+
+impl HitOrder {
+    fn sort(&mut self, hits: &[u32], n: usize) -> &[u32] {
+        let Self { sorted, marks } = self;
+        sorted.clear();
+        // Reading marks back takes one step per 64 genes.
+        if hits.len() < 32 || hits.len() < n / 512 {
+            sorted.extend_from_slice(hits);
+            sorted.sort_unstable();
+            return sorted;
+        }
+        marks.resize(n.div_ceil(64), 0);
+        for &hit in hits {
+            marks[hit as usize / 64] |= 1 << (hit % 64);
+        }
+        for (first, word) in (0..).step_by(64).zip(marks.iter_mut()) {
+            let mut rest = std::mem::take(word);
+            while rest != 0 {
+                sorted.push(first + rest.trailing_zeros());
+                rest &= rest - 1;
+            }
+        }
+        sorted
+    }
+}
+
 pub(super) fn enrichment_score_for_hits(
     abs_scores: &[f64],
     hits: &[u32],
-    sorted_hits: &mut Vec<u32>,
+    order: &mut HitOrder,
 ) -> f64 {
     let number_hits = hits.len();
     let number_miss = abs_scores.len().saturating_sub(number_hits);
-    sorted_hits.clear();
     let mut sum_hit_scores = 0.0;
     for &idx in hits {
         sum_hit_scores += abs_scores[idx as usize];
-        sorted_hits.push(idx);
     }
     if sum_hit_scores == 0.0 || number_miss == 0 {
         return 0.0;
@@ -181,10 +212,8 @@ pub(super) fn enrichment_score_for_hits(
     let mut best = 0.0_f32;
     let mut best_abs = f32::NEG_INFINITY;
 
-    sorted_hits.sort_unstable();
-
     let mut rank = 0usize;
-    for &hit in sorted_hits.iter() {
+    for &hit in order.sort(hits, abs_scores.len()) {
         let hit = hit as usize;
         if rank < hit {
             csum = advance_miss_gap_f32(
