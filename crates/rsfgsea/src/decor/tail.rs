@@ -117,38 +117,100 @@ pub(super) struct DecorAdaptiveTailResult {
     pub(super) log2err: Option<f64>,
 }
 
-#[inline]
-pub(super) fn decor_tail_score(
-    stats_abs: &[f64],
-    hits: &[usize],
-    penalty: &[f64],
-    n_total: usize,
+/// Scores hit positions against one tail of the observed score.
+///
+/// Gives the same bits as [`calculate_es_decor_prechecked`], but keeps the
+/// running sums so the divisions can be done several at a time.
+///
+/// [`calculate_es_decor_prechecked`]: super::score::calculate_es_decor_prechecked
+struct TailScorer<'a> {
+    stats_abs: &'a [f64],
+    penalty: &'a [f64],
     score_type: ScoreType,
     positive_tail: bool,
-) -> f64 {
-    let (es, _) = calculate_es_decor_prechecked(stats_abs, hits, penalty, n_total, score_type);
-    if positive_tail { es } else { -es }
+    /// Weight of each hit and the running sum after it.
+    steps: Vec<(f64, f64)>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn decor_random_tail_sample(
-    stats_abs: &[f64],
-    penalty: &[f64],
-    n_total: usize,
-    score_type: ScoreType,
-    positive_tail: bool,
-    rng: &mut Mt19937Compat,
-) -> DecorTailSample {
-    let mut hits = combination(0, n_total - 1, penalty.len(), rng);
+impl<'a> TailScorer<'a> {
+    fn new(
+        stats_abs: &'a [f64],
+        penalty: &'a [f64],
+        score_type: ScoreType,
+        positive_tail: bool,
+    ) -> Self {
+        Self {
+            stats_abs,
+            penalty,
+            score_type,
+            positive_tail,
+            steps: vec![(0.0, 0.0); penalty.len()],
+        }
+    }
+
+    fn score(&mut self, hits: &[usize]) -> f64 {
+        const LANES: usize = 4;
+        let m = hits.len();
+        let mut sum = 0.0_f64;
+        for ((step, &hit), &penalty) in self.steps.iter_mut().zip(hits).zip(self.penalty) {
+            let weight = self.stats_abs[hit] * penalty;
+            sum += weight;
+            *step = (weight, sum);
+        }
+        let denom = (self.stats_abs.len() - m) as f64;
+        if sum == 0.0 {
+            let (es, _) = calculate_es_decor_prechecked(
+                self.stats_abs,
+                hits,
+                self.penalty,
+                self.stats_abs.len(),
+                self.score_type,
+            );
+            return if self.positive_tail { es } else { -es };
+        }
+
+        let extremes = |i: usize, (weight, running): (f64, f64), hit: usize| {
+            let top = running / sum - (hit - i) as f64 / denom;
+            (top, top - weight / sum)
+        };
+        let mut max_p = [f64::NEG_INFINITY; LANES];
+        let mut min_p = [f64::INFINITY; LANES];
+        let (step_blocks, step_rest) = self.steps.as_chunks::<LANES>();
+        let (hit_blocks, hit_rest) = hits.as_chunks::<LANES>();
+        for (block, (steps, hits)) in step_blocks.iter().zip(hit_blocks).enumerate() {
+            for lane in 0..LANES {
+                let (top, bottom) = extremes(block * LANES + lane, steps[lane], hits[lane]);
+                max_p[lane] = if top > max_p[lane] { top } else { max_p[lane] };
+                min_p[lane] = if bottom < min_p[lane] {
+                    bottom
+                } else {
+                    min_p[lane]
+                };
+            }
+        }
+        for (lane, (&step, &hit)) in step_rest.iter().zip(hit_rest).enumerate() {
+            let (top, bottom) = extremes(m - step_rest.len() + lane, step, hit);
+            max_p[lane] = max_p[lane].max(top);
+            min_p[lane] = min_p[lane].min(bottom);
+        }
+        let max_p = max_p.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let min_p = min_p.into_iter().fold(f64::INFINITY, f64::min);
+
+        let es = match self.score_type {
+            ScoreType::Std if max_p == -min_p => 0.0,
+            ScoreType::Std if max_p > -min_p => max_p,
+            ScoreType::Std => min_p,
+            ScoreType::Pos => max_p,
+            ScoreType::Neg => min_p,
+        };
+        if self.positive_tail { es } else { -es }
+    }
+}
+
+fn decor_random_tail_sample(scorer: &mut TailScorer, rng: &mut Mt19937Compat) -> DecorTailSample {
+    let mut hits = combination(0, scorer.stats_abs.len() - 1, scorer.penalty.len(), rng);
     hits.sort_unstable();
-    let score = decor_tail_score(
-        stats_abs,
-        &hits,
-        penalty,
-        n_total,
-        score_type,
-        positive_tail,
-    );
+    let score = scorer.score(&hits);
     DecorTailSample { hits, score }
 }
 
@@ -168,17 +230,13 @@ fn move_sorted_hit(hits: &mut [usize], slot: usize, insert_at: usize, value: usi
     target
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn decor_mix_tail_sample(
+fn decor_mix_tail_sample(
     sample: &mut DecorTailSample,
     bound: f64,
-    stats_abs: &[f64],
-    penalty: &[f64],
-    n_total: usize,
-    score_type: ScoreType,
-    positive_tail: bool,
+    scorer: &mut TailScorer,
     rng: &mut Mt19937Compat,
 ) {
+    let n_total = scorer.stats_abs.len();
     let k = sample.hits.len();
     if k == 0 || k >= n_total {
         return;
@@ -199,14 +257,7 @@ pub(super) fn decor_mix_tail_sample(
         };
 
         let new_slot = move_sorted_hit(&mut sample.hits, old_slot, insert_at, new_value);
-        let score = decor_tail_score(
-            stats_abs,
-            &sample.hits,
-            penalty,
-            n_total,
-            score_type,
-            positive_tail,
-        );
+        let score = scorer.score(&sample.hits);
         if score >= bound {
             sample.score = score;
             accepts += 1;
@@ -245,17 +296,9 @@ pub(super) fn run_decor_multilevel_tail(
     let positive_tail = observed_es >= 0.0;
     let eps_ln = (eps > 0.0).then(|| eps.ln());
     let mut rng = Mt19937Compat::new(seed as u32);
+    let mut scorer = TailScorer::new(stats_abs, penalty, score_type, positive_tail);
     let mut samples = (0..sample_size)
-        .map(|_| {
-            decor_random_tail_sample(
-                stats_abs,
-                penalty,
-                n_total,
-                score_type,
-                positive_tail,
-                &mut rng,
-            )
-        })
+        .map(|_| decor_random_tail_sample(&mut scorer, &mut rng))
         .collect::<Vec<_>>();
 
     let mut adj_log_pval = 0.0_f64;
@@ -319,16 +362,7 @@ pub(super) fn run_decor_multilevel_tail(
         for _ in 0..sample_size {
             let source = uid_wrapper(0, high_last, &mut rng);
             let mut sample = high_samples[source].clone();
-            decor_mix_tail_sample(
-                &mut sample,
-                bound,
-                stats_abs,
-                penalty,
-                n_total,
-                score_type,
-                positive_tail,
-                &mut rng,
-            );
+            decor_mix_tail_sample(&mut sample, bound, &mut scorer, &mut rng);
             samples.push(sample);
         }
     }
