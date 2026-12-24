@@ -62,6 +62,7 @@ pub(super) struct AnchorScratch {
     pub(super) abs_samples: Vec<f64>,
     pub(super) neg_abs: Vec<f64>,
     pub(super) permutation: Vec<u32>,
+    pub(super) partners: Vec<u32>,
     pub(super) sorted_hits: Vec<u32>,
     pub(super) gamma_fit: GammaFitScratch,
 }
@@ -75,6 +76,7 @@ impl AnchorScratch {
             abs_samples: Vec::with_capacity(permutations),
             neg_abs: Vec::with_capacity(permutations),
             permutation: Vec::with_capacity(signature_len),
+            partners: Vec::new(),
             sorted_hits: Vec::new(),
             gamma_fit: GammaFitScratch::new(permutations),
         }
@@ -356,7 +358,12 @@ pub(super) fn estimate_anchor(
     let n = u32::try_from(signature.abs_scores.len())
         .context("blitz calibration supports at most 2^32 - 1 genes")?;
     for _ in 0..options.permutations {
-        let hits = rng.choice_without_replacement_into(n, set_size, &mut scratch.permutation);
+        let hits = rng.choice_without_replacement_into(
+            n,
+            set_size,
+            &mut scratch.permutation,
+            &mut scratch.partners,
+        );
         let value =
             enrichment_score_for_hits(&signature.abs_scores, hits, &mut scratch.sorted_hits);
         if value.is_finite() {

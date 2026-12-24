@@ -23,6 +23,20 @@ fn numpy_mt19937_permutation_matches_reference() {
 }
 
 #[test]
+fn permutation_buffers_give_the_same_choices() {
+    let mut a = NumpyMt19937::new(9);
+    let mut b = NumpyMt19937::new(9);
+    let (mut values, mut partners) = (Vec::new(), Vec::new());
+    for n in (1..70).chain([127, 128, 129, 1000]) {
+        for k in [0, 1, n / 2, n] {
+            let expected = a.choice_without_replacement(n, k);
+            let got = b.choice_without_replacement_into(n as u32, k, &mut values, &mut partners);
+            assert!(got.iter().map(|&x| x as usize).eq(expected), "n={n} k={k}");
+        }
+    }
+}
+
+#[test]
 fn numpy_mt19937_standard_normals_match_reference() {
     let mut rng = NumpyMt19937::new(0);
     let observed = rng.standard_normals(10);
