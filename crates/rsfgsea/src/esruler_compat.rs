@@ -188,12 +188,17 @@ impl ChunkLayout {
     }
 }
 
+/// Positions moved at once when a chunk shifts.
+const SHIFT_LANES: usize = 8;
+
 /// One sample, split into chunks so that a swap touches few positions.
 ///
-/// Chunk `c` holds `lens[c]` sorted positions from `c * capacity` on.
+/// Chunk `c` holds `lens[c]` sorted positions from `c * stride` on. The last
+/// `SHIFT_LANES` slots of a stride are never used: shifts move whole blocks
+/// and may write a few meaningless values behind the chunk.
 #[derive(Clone, Debug)]
 struct SampleChunks {
-    capacity: usize,
+    stride: usize,
     positions: Vec<u32>,
     lens: Vec<usize>,
     sums: Vec<i64>,
@@ -210,10 +215,10 @@ impl SampleChunks {
             lens[layout.chunk_of[pos as usize] as usize] += 1;
         }
         // Leave room for growth. `insert` widens every chunk when one is full.
-        let capacity = lens.iter().copied().max().unwrap_or(0) + 8;
+        let stride = lens.iter().copied().max().unwrap_or(0) + 2 * SHIFT_LANES;
         let mut chunks = Self {
-            capacity,
-            positions: vec![0; capacity * n_chunks],
+            stride,
+            positions: vec![0; stride * n_chunks],
             lens,
             sums: vec![0; n_chunks],
             ns: 0,
@@ -222,7 +227,7 @@ impl SampleChunks {
         let mut rest = sample;
         for c in 0..n_chunks {
             let (chunk, tail) = rest.split_at(chunks.lens[c]);
-            chunks.positions[c * capacity..][..chunk.len()].copy_from_slice(chunk);
+            chunks.positions[c * stride..][..chunk.len()].copy_from_slice(chunk);
             rest = tail;
             for &pos in chunk {
                 chunks.sums[c] += ranks[pos as usize];
@@ -235,7 +240,7 @@ impl SampleChunks {
 
     #[inline(always)]
     fn chunk(&self, c: usize) -> &[u32] {
-        &self.positions[c * self.capacity..][..self.lens[c]]
+        &self.positions[c * self.stride..][..self.lens[c]]
     }
 
     fn write_sample(&self, sample: &mut Vec<u32>) {
@@ -259,31 +264,44 @@ impl SampleChunks {
     #[inline(always)]
     fn remove(&mut self, c: usize, offset: usize) {
         let len = self.lens[c];
-        let slots = &mut self.positions[c * self.capacity..][..len];
-        slots.copy_within(offset + 1.., offset);
+        let slots = &mut self.positions[c * self.stride..][..self.stride];
+        let mut at = offset;
+        while at + 1 < len {
+            let block: [u32; SHIFT_LANES] = *slots[at + 1..].first_chunk().unwrap();
+            *slots[at..].first_chunk_mut().unwrap() = block;
+            at += SHIFT_LANES;
+        }
         self.lens[c] = len - 1;
     }
 
     #[inline(always)]
     fn insert(&mut self, c: usize, offset: usize, pos: u32) {
-        if self.lens[c] == self.capacity {
+        if self.lens[c] + SHIFT_LANES >= self.stride {
             self.widen();
         }
         let len = self.lens[c];
-        let slots = &mut self.positions[c * self.capacity..][..=len];
-        slots.copy_within(offset..len, offset + 1);
+        let slots = &mut self.positions[c * self.stride..][..self.stride];
+        let mut at = offset;
+        let mut block: [u32; SHIFT_LANES] = *slots[at..].first_chunk().unwrap();
+        while at < len {
+            // Read the next block before this one lands on its first slot.
+            let next = slots[at + SHIFT_LANES..].first_chunk().copied();
+            *slots[at + 1..].first_chunk_mut().unwrap() = block;
+            block = next.unwrap_or_default();
+            at += SHIFT_LANES;
+        }
         slots[offset] = pos;
         self.lens[c] = len + 1;
     }
 
     #[cold]
     fn widen(&mut self) {
-        let capacity = self.capacity * 2;
-        let mut positions = vec![0; capacity * self.lens.len()];
+        let stride = self.stride * 2;
+        let mut positions = vec![0; stride * self.lens.len()];
         for c in 0..self.lens.len() {
-            positions[c * capacity..][..self.lens[c]].copy_from_slice(self.chunk(c));
+            positions[c * stride..][..self.lens[c]].copy_from_slice(self.chunk(c));
         }
-        self.capacity = capacity;
+        self.stride = stride;
         self.positions = positions;
     }
 
@@ -676,7 +694,7 @@ impl EsRulerCompat {
 
 #[cfg(test)]
 mod compare_raw_tests {
-    use super::{BoundTest, Score};
+    use super::{BoundTest, ChunkLayout, SampleChunks, Score};
     use crate::rng_compat::Mt19937Compat;
 
     fn compare_raw_reference(a: Score, b: Score) -> i128 {
@@ -697,6 +715,41 @@ mod compare_raw_tests {
         let t3 = p1.checked_mul(b.ns)?;
         let t4 = b.coef_ns.checked_mul(q1)?;
         t3.checked_sub(t4)
+    }
+
+    #[test]
+    fn sample_chunks_match_a_sorted_vector() {
+        let n = 400;
+        let ranks = vec![1_i64; n];
+        let hashes = vec![0_u64; n];
+        let layout = ChunkLayout::new(vec![100, 100, 250, n as u32]);
+        let mut rng = Mt19937Compat::new(11);
+        for start_len in [0, 1, 40] {
+            let mut expected: Vec<u32> = (0..start_len).map(|i| i * 9).collect();
+            let mut chunks = SampleChunks::new(&expected, &layout, &ranks, &hashes);
+            for step in 0..5_000 {
+                // Grow for a while, then shrink, so chunks widen and empty.
+                let grow = step % 1_000 < 600;
+                let pos = rng.next_u32() % n as u32;
+                match expected.binary_search(&pos) {
+                    Err(at) if grow => {
+                        let c = layout.chunk_of[pos as usize] as usize;
+                        let offset = chunks.chunk(c).partition_point(|&other| other < pos);
+                        chunks.insert(c, offset, pos);
+                        expected.insert(at, pos);
+                    }
+                    Ok(at) if !grow => {
+                        let (c, offset) = chunks.locate(at);
+                        chunks.remove(c, offset);
+                        expected.remove(at);
+                    }
+                    _ => {}
+                }
+                let mut sample = Vec::new();
+                chunks.write_sample(&mut sample);
+                assert_eq!(sample, expected);
+            }
+        }
     }
 
     #[test]
