@@ -152,6 +152,22 @@ pub(super) fn decor_random_tail_sample(
     DecorTailSample { hits, score }
 }
 
+/// Replace the hit in `slot` by `value` and keep the hits sorted.
+///
+/// `insert_at` is where `value` belongs in the current hits. Returns its slot.
+#[inline]
+fn move_sorted_hit(hits: &mut [usize], slot: usize, insert_at: usize, value: usize) -> usize {
+    let target = if insert_at > slot {
+        hits.copy_within(slot + 1..insert_at, slot);
+        insert_at - 1
+    } else {
+        hits.copy_within(insert_at..slot, insert_at + 1);
+        insert_at
+    };
+    hits[target] = value;
+    target
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn decor_mix_tail_sample(
     sample: &mut DecorTailSample,
@@ -177,25 +193,26 @@ pub(super) fn decor_mix_tail_sample(
         let old_slot = uid_wrapper(0, k - 1, rng);
         let old_value = sample.hits[old_slot];
         let new_value = uid_wrapper(0, n_total - 1, rng);
-        if new_value != old_value && sample.hits.binary_search(&new_value).is_ok() {
-            continue;
-        }
+        let insert_at = match sample.hits.binary_search(&new_value) {
+            Ok(_) if new_value != old_value => continue,
+            Ok(slot) | Err(slot) => slot,
+        };
 
-        let mut candidate = sample.hits.clone();
-        candidate[old_slot] = new_value;
-        candidate.sort_unstable();
+        let new_slot = move_sorted_hit(&mut sample.hits, old_slot, insert_at, new_value);
         let score = decor_tail_score(
             stats_abs,
-            &candidate,
+            &sample.hits,
             penalty,
             n_total,
             score_type,
             positive_tail,
         );
         if score >= bound {
-            sample.hits = candidate;
             sample.score = score;
             accepts += 1;
+        } else {
+            let insert_at = old_slot + usize::from(new_slot < old_slot);
+            move_sorted_hit(&mut sample.hits, new_slot, insert_at, old_value);
         }
     }
 }
