@@ -3,263 +3,252 @@
 //! One draw of the largest set size gives the enrichment scores of every
 //! smaller size as well, so all pathways share each permutation.
 
-#![allow(clippy::needless_range_loop)]
-
 use crate::core::ScoreType;
 use crate::rng_compat::{Mt19937Compat, combination, uid_wrapper};
 use core::range::Range;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
-use std::ops::{Add, AddAssign};
 
 const EPS: f64 = 1e-13;
 
-/// Square-root decomposition with fast range add and point query.
-struct SegmentTree<T> {
-    t: Vec<T>,
-    b: Vec<T>,
-    k2: usize,
-    log_k: usize,
-    block_mask: usize,
+/// A point of the running-sum curve: positions passed and weight collected.
+///
+/// Positions are whole numbers far below 2^53, so `f64` keeps them exact.
+#[derive(Clone, Copy, Default)]
+struct Point {
+    x: f64,
+    y: f64,
 }
 
-impl<T: Copy + Default + Add<Output = T> + AddAssign> SegmentTree<T> {
+impl Point {
     #[inline(always)]
-    fn new(n: usize) -> Self {
-        let mut k = 1usize;
-        let mut log_k = 0usize;
-        while k * k < n {
-            k <<= 1;
-            log_k += 1;
-        }
-        let k2 = (n - 1) / k + 1;
+    fn plus(self, other: Self) -> Self {
         Self {
-            t: vec![T::default(); k * k],
-            b: vec![T::default(); k2],
-            k2,
-            log_k,
-            block_mask: k - 1,
+            x: self.x + other.x,
+            y: self.y + other.y,
+        }
+    }
+}
+
+/// Curve points under suffix additions, with square-root decomposition.
+#[derive(Default)]
+struct Curve {
+    points: Vec<Point>,
+    block_offsets: Vec<Point>,
+    log_block: usize,
+}
+
+impl Curve {
+    fn reset(&mut self, xs: impl ExactSizeIterator<Item = f64>) {
+        let n = xs.len();
+        self.log_block = 0;
+        while 1usize << (2 * self.log_block) < n {
+            self.log_block += 1;
+        }
+        self.points.clear();
+        self.points.extend(xs.map(|x| Point { x, y: 0.0 }));
+        self.block_offsets.clear();
+        self.block_offsets
+            .resize(((n - 1) >> self.log_block) + 1, Point::default());
+    }
+
+    /// Add `delta` to every point from `from` on.
+    #[inline(always)]
+    fn add_from(&mut self, from: usize, delta: Point) {
+        let block = from >> self.log_block;
+        let block_end = ((block + 1) << self.log_block).min(self.points.len());
+        for point in &mut self.points[from..block_end] {
+            *point = point.plus(delta);
+        }
+        for offset in &mut self.block_offsets[block + 1..] {
+            *offset = offset.plus(delta);
         }
     }
 
-    /// Add `delta` to every element from `p` on.
+    /// The point after `r` steps. The curve starts at the origin.
     #[inline(always)]
-    fn inc(&mut self, mut p: usize, delta: T) {
-        let block_end = p - (p & self.block_mask) + self.block_mask + 1;
-        while p < block_end {
-            self.t[p] += delta;
-            p += 1;
-        }
-        let mut p1 = p >> self.log_k;
-        while p1 < self.k2 {
-            self.b[p1] += delta;
-            p1 += 1;
-        }
-    }
-
-    /// Value at `r - 1`, or zero for `r == 0`.
-    #[inline(always)]
-    fn query_r(&self, r: usize) -> T {
+    fn at(&self, r: usize) -> Point {
         if r == 0 {
-            return T::default();
+            return Point::default();
         }
         let r = r - 1;
-        self.t[r] + self.b[r >> self.log_k]
+        self.points[r].plus(self.block_offsets[r >> self.log_block])
     }
 }
 
-fn order(x: &[usize]) -> Vec<usize> {
-    let mut res: Vec<usize> = (0..x.len()).collect();
-    res.sort_by_key(|&i| x[i]);
-    res
+/// Enrichment scores of every prefix of a random draw, with reusable buffers.
+#[derive(Default)]
+struct CumulativeScorer {
+    /// Selected positions with their place in the draw, sorted by position.
+    order: Vec<(u32, u32)>,
+    ranks: Vec<usize>,
+    weights: Vec<f64>,
+    curve: Curve,
+    /// Previous point on the convex hull of each block.
+    hull_prev: Vec<usize>,
+    off_hull: Vec<bool>,
+    block_summit: Vec<usize>,
+    up: Vec<f64>,
+    down: Vec<f64>,
 }
 
-fn ranks_from_order(ord: &[usize]) -> Vec<usize> {
-    let mut res = vec![0usize; ord.len()];
-    for (i, &v) in ord.iter().enumerate() {
-        res[v] = i;
-    }
-    res
-}
+impl CumulativeScorer {
+    /// Score every prefix of `selected` (1-based positions in `stats`).
+    fn score(
+        &mut self,
+        stats: &[f64],
+        selected: &[usize],
+        gsea_param: f64,
+        score_type: ScoreType,
+    ) -> &[f64] {
+        self.order.clear();
+        self.order
+            .extend(selected.iter().zip(0..).map(|(&pos, i)| (pos as u32, i)));
+        self.order.sort_unstable();
+        self.set_weights(stats, selected, gsea_param);
 
-fn gsea_stats1(
-    stats: &[f64],
-    selected_stats: &[usize], // 1-based
-    selected_order: &[usize],
-    gsea_param: f64,
-    rev: bool,
-) -> Vec<f64> {
-    let n = stats.len();
-    let k = selected_stats.len();
-    let mut res = vec![0.0; k];
-
-    let mut xs = SegmentTree::<i64>::new(k + 1);
-    let mut ys = SegmentTree::<f64>::new(k + 1);
-
-    let mut selected_ranks = ranks_from_order(selected_order);
-
-    if !rev {
-        let mut prev = -1i64;
-        for i in 0..k {
-            let j = selected_order[i];
-            let t = selected_stats[j] as i64 - 1;
-            xs.inc(i, t - prev);
-            prev = t;
+        let mut up = std::mem::take(&mut self.up);
+        let mut down = std::mem::take(&mut self.down);
+        match score_type {
+            ScoreType::Std => {
+                self.peaks(stats.len(), false, &mut up);
+                self.peaks(stats.len(), true, &mut down);
+                for (up, &down) in up.iter_mut().zip(&down) {
+                    if *up == down {
+                        *up = 0.0;
+                    } else if *up < down {
+                        *up = -down;
+                    }
+                }
+            }
+            ScoreType::Pos => self.peaks(stats.len(), false, &mut up),
+            ScoreType::Neg => {
+                self.peaks(stats.len(), true, &mut up);
+                up.iter_mut().for_each(|score| *score = -*score);
+            }
         }
-        xs.inc(k, (n as i64) - 1 - prev);
-    } else {
-        let mut prev = n as i64;
-        for i in 0..k {
-            selected_ranks[i] = k - 1 - selected_ranks[i];
-            let j = selected_order[k - 1 - i];
-            let t = selected_stats[j] as i64 - 1;
-            xs.inc(i, prev - t);
-            prev = t;
-        }
-        xs.inc(k, prev);
+        self.up = up;
+        self.down = down;
+        &self.up
     }
 
-    let mut st_prev = vec![0isize; k + 2];
-    let mut st_next = vec![0isize; k + 2];
-
-    let k1 = ((k + 1) as f64).sqrt() as usize;
-    let k2 = (k + 1) / k1 + 1;
-    let mut block_summit = vec![0usize; k2];
-    let mut block_start = vec![0usize; k2];
-    let mut block_end = vec![0usize; k2];
-
-    let mut i = 0usize;
-    while i <= k + 1 {
-        let block = i / k1;
-        block_start[block] = i;
-        block_end[block] = (i + k1 - 1).min(k + 1);
-        for j in 1..=block_end[block] - i {
-            st_prev[i + j] = (i + j - 1) as isize;
-            st_next[i + j - 1] = (i + j) as isize;
-        }
-        st_prev[i] = i as isize;
-        st_next[block_end[block]] = block_end[block] as isize;
-        block_summit[block] = block_end[block];
-        i += k1;
-    }
-
-    let mut stat_eps = 1e-5_f64;
-    for &idx in selected_stats {
-        let t = idx - 1;
-        let xx = stats[t].abs();
-        if xx > 0.0 {
-            stat_eps = stat_eps.min(xx);
-        }
-    }
-    stat_eps /= 1024.0;
-
-    let unit_param = (gsea_param - 1.0).abs() < 1e-15;
-    let mut nr = 0.0;
-    for i in 0..k {
-        let t = selected_stats[i] - 1;
-        let t_rank = selected_ranks[i];
-        let adj_stat = if unit_param {
-            stats[t].abs().max(stat_eps)
+    fn set_weights(&mut self, stats: &[f64], selected: &[usize], gsea_param: f64) {
+        let magnitudes = selected.iter().map(|&pos| stats[pos - 1].abs());
+        let stat_eps = magnitudes
+            .clone()
+            .filter(|&magnitude| magnitude > 0.0)
+            .fold(1e-5_f64, f64::min)
+            / 1024.0;
+        self.weights.clear();
+        if (gsea_param - 1.0).abs() < 1e-15 {
+            self.weights.extend(magnitudes.map(|m| m.max(stat_eps)));
         } else {
-            (stats[t].abs().max(stat_eps)).powf(gsea_param)
-        };
-
-        xs.inc(t_rank, -1);
-        ys.inc(t_rank, adj_stat);
-        nr += adj_stat;
-
-        let m = i + 1;
-        let cur_block = (t_rank + 1) / k1;
-        let b_s = block_start[cur_block];
-        let b_e = block_end[cur_block];
-        let mut cur_top = t_rank.max(b_s);
-
-        for c in (t_rank + 1)..=b_e {
-            let xc = xs.query_r(c) as f64;
-            let yc = ys.query_r(c);
-
-            let mut b = cur_top;
-            let mut xb = xs.query_r(b) as f64;
-            let mut yb = ys.query_r(b);
-
-            while st_prev[cur_top] != cur_top as isize {
-                let a = st_prev[cur_top] as usize;
-                let xa = xs.query_r(a) as f64;
-                let ya = ys.query_r(a);
-                let mut pr = (xb - xa) * (yc - yb) - (yb - ya) * (xc - xb);
-                if yc - ya < EPS {
-                    pr = 0.0;
-                }
-                if pr <= 0.0 {
-                    break;
-                }
-                cur_top = a;
-                st_next[b] = -1;
-                b = a;
-                xb = xa;
-                yb = ya;
-            }
-
-            st_prev[c] = cur_top as isize;
-            st_next[cur_top] = c as isize;
-            cur_top = c;
-            if st_next[c] != -1 {
-                break;
-            }
+            self.weights
+                .extend(magnitudes.map(|m| m.max(stat_eps).powf(gsea_param)));
         }
-
-        let coef = (n - m) as f64 / nr;
-        block_summit[cur_block] = block_summit[cur_block].max(cur_top);
-        let mut max_p: f64 = 0.0;
-
-        for block in 0..k2 {
-            let mut cur_summit = block_summit[block];
-            let mut cur_dist = ys.query_r(cur_summit) * coef - xs.query_r(cur_summit) as f64;
-
-            loop {
-                let next_summit = st_prev[cur_summit] as usize;
-                let next_dist = ys.query_r(next_summit) * coef - xs.query_r(next_summit) as f64;
-                if next_dist <= cur_dist {
-                    break;
-                }
-                cur_dist = next_dist;
-                cur_summit = next_summit;
-            }
-
-            block_summit[block] = cur_summit;
-            max_p = max_p.max(cur_dist);
-        }
-
-        max_p /= (n - m) as f64;
-        res[i] = max_p;
     }
 
-    res
-}
+    /// Highest point above the diagonal for every prefix of the draw.
+    ///
+    /// Hits are added one by one while convex hulls per block keep track of
+    /// the points that can still be the peak. `rev` walks the list backwards.
+    fn peaks(&mut self, n: usize, rev: bool, out: &mut Vec<f64>) {
+        let k = self.order.len();
+        let Self {
+            order,
+            ranks,
+            weights,
+            curve,
+            hull_prev,
+            off_hull,
+            block_summit,
+            ..
+        } = self;
+        ranks.clear();
+        ranks.resize(k, 0);
+        if rev {
+            for (rank, &(_, i)) in order.iter().rev().enumerate() {
+                ranks[i as usize] = rank;
+            }
+        } else {
+            for (rank, &(_, i)) in order.iter().enumerate() {
+                ranks[i as usize] = rank;
+            }
+        }
+        curve.reset((0..k + 1).map(|rank| {
+            let steps = match rank {
+                _ if rank == k => n,
+                _ if rev => n + 1 - order[k - 1 - rank].0 as usize,
+                _ => order[rank].0 as usize,
+            };
+            steps as f64
+        }));
 
-/// Enrichment score of every prefix of `selected_stats` (1-based positions).
-fn calc_gsea_stat_cumulative(
-    stats: &[f64],
-    selected_stats: &[usize],
-    gsea_param: f64,
-    score_type: ScoreType,
-) -> Vec<f64> {
-    let selected_order = order(selected_stats);
-    let one_sided = |rev| gsea_stats1(stats, selected_stats, &selected_order, gsea_param, rev);
-    match score_type {
-        ScoreType::Std => {
-            let mut res = one_sided(false);
-            for (up, down) in res.iter_mut().zip(one_sided(true)) {
-                if *up == down {
-                    *up = 0.0;
-                } else if *up < down {
-                    *up = -down;
+        let block_len = ((k + 1) as f64).sqrt() as usize;
+        let block_end = |block: usize| ((block + 1) * block_len - 1).min(k + 1);
+        hull_prev.clear();
+        hull_prev.extend((0..k + 2).map(|i| i.saturating_sub(usize::from(i % block_len != 0))));
+        off_hull.clear();
+        off_hull.resize(k + 2, false);
+        block_summit.clear();
+        block_summit.extend((0..(k + 1) / block_len + 1).map(block_end));
+
+        out.clear();
+        let mut total_weight = 0.0;
+        for (i, (&rank, &weight)) in ranks.iter().zip(weights.iter()).enumerate() {
+            curve.add_from(rank, Point { x: -1.0, y: weight });
+            total_weight += weight;
+
+            // Rebuild the hull of the block that holds the new hit.
+            let block = (rank + 1) / block_len;
+            let mut top = rank.max(block * block_len);
+            for c in rank + 1..=block_end(block) {
+                let pc = curve.at(c);
+                let mut b = top;
+                let mut pb = curve.at(b);
+                while hull_prev[top] != top {
+                    let a = hull_prev[top];
+                    let pa = curve.at(a);
+                    let turn = (pb.x - pa.x) * (pc.y - pb.y) - (pb.y - pa.y) * (pc.x - pb.x);
+                    if pc.y - pa.y < EPS || turn <= 0.0 {
+                        break;
+                    }
+                    top = a;
+                    off_hull[b] = true;
+                    b = a;
+                    pb = pa;
+                }
+                hull_prev[c] = top;
+                off_hull[top] = false;
+                top = c;
+                if !off_hull[c] {
+                    break;
                 }
             }
-            res
+            block_summit[block] = block_summit[block].max(top);
+
+            let misses = (n - (i + 1)) as f64;
+            let slope = misses / total_weight;
+            let height = |at: usize| {
+                let point = curve.at(at);
+                point.y * slope - point.x
+            };
+            let mut peak: f64 = 0.0;
+            for summit in block_summit.iter_mut() {
+                let mut best = height(*summit);
+                loop {
+                    let next = hull_prev[*summit];
+                    let candidate = height(next);
+                    if candidate <= best {
+                        break;
+                    }
+                    best = candidate;
+                    *summit = next;
+                }
+                peak = peak.max(best);
+            }
+            out.push(peak / misses);
         }
-        ScoreType::Pos => one_sided(false),
-        ScoreType::Neg => one_sided(true).into_iter().map(|v| -v).collect(),
     }
 }
 
@@ -335,8 +324,8 @@ fn grouped_score_indices(pathway_sizes: &[usize]) -> Vec<SizeGroup> {
 
 /// Permutation tallies that match fgsea draw for draw at any thread count.
 ///
-/// The random stream and the order of additions stay serial. Only the tallies
-/// of different size groups are updated in parallel.
+/// The random stream and the order of additions stay serial. Scoring the draws
+/// and updating the tallies of different set sizes run in parallel.
 pub fn simple_null_tallies(request: &NullRequest) -> Vec<NullTally> {
     let NullRequest {
         stats,
@@ -353,45 +342,46 @@ pub fn simple_null_tallies(request: &NullRequest) -> Vec<NullTally> {
         return out;
     }
 
-    const BLOCK_ITERS: usize = 4096;
-    let parallel = rayon::current_num_threads() > 1 && pathway_sizes.len() >= 128;
-    let block_iters = if parallel { BLOCK_ITERS } else { 1 };
+    const BLOCK_ITERS: usize = 1024;
     let groups = grouped_score_indices(pathway_sizes);
     let mut group_tallies: Vec<Vec<NullTally>> = groups
         .iter()
         .map(|group| vec![NullTally::default(); group.pathway_indices.len()])
         .collect();
     let mut rng = Mt19937Compat::new(seed as u32);
-    let mut block: Vec<Vec<f64>> = Vec::with_capacity(block_iters);
+    let mut draws: Vec<Vec<usize>> = Vec::with_capacity(BLOCK_ITERS);
+    // One row per draw, one column per distinct set size.
+    let mut scores = vec![0.0; BLOCK_ITERS.min(iterations) * groups.len()];
     let mut done = 0usize;
     while done < iterations {
-        let block_end = (done + block_iters).min(iterations);
-        block.clear();
-        for _ in done..block_end {
-            let selected = combination(1, stats.len(), k, &mut rng);
-            block.push(calc_gsea_stat_cumulative(
-                stats, &selected, gsea_param, score_type,
-            ));
-        }
-        let update = |tallies: &mut Vec<NullTally>, group: &SizeGroup| {
-            for null_es in &block {
-                let value = null_es[group.score_index];
-                for (tally, &pathway) in tallies.iter_mut().zip(&group.pathway_indices) {
-                    tally.record(value, pathway_scores[pathway]);
+        let block_iters = BLOCK_ITERS.min(iterations - done);
+        draws.clear();
+        draws.extend((0..block_iters).map(|_| combination(1, stats.len(), k, &mut rng)));
+        let scores = &mut scores[..block_iters * groups.len()];
+        scores
+            .par_chunks_mut(groups.len())
+            .zip(&draws)
+            .with_min_len(16)
+            .for_each_init(CumulativeScorer::default, |scorer, (row, draw)| {
+                let null_es = scorer.score(stats, draw, gsea_param, score_type);
+                for (value, group) in row.iter_mut().zip(&groups) {
+                    *value = null_es[group.score_index];
                 }
-            }
-        };
-        if parallel {
-            group_tallies
-                .par_iter_mut()
-                .zip(groups.par_iter())
-                .for_each(|(tallies, group)| update(tallies, group));
-        } else {
-            for (tallies, group) in group_tallies.iter_mut().zip(&groups) {
-                update(tallies, group);
-            }
-        }
-        done = block_end;
+            });
+        let scores = &*scores;
+        group_tallies
+            .par_iter_mut()
+            .zip(&groups)
+            .enumerate()
+            .with_min_len(8)
+            .for_each(|(column, (tallies, group))| {
+                for &value in scores.iter().skip(column).step_by(groups.len()) {
+                    for (tally, &pathway) in tallies.iter_mut().zip(&group.pathway_indices) {
+                        tally.record(value, pathway_scores[pathway]);
+                    }
+                }
+            });
+        done += block_iters;
     }
 
     for (group, tallies) in groups.iter().zip(group_tallies) {
@@ -489,6 +479,7 @@ pub fn simple_null_tallies_per_chunk_streams(request: &NullRequest) -> Vec<NullT
             let mut marks = vec![0u32; n];
             let mut stamp = 0u32;
             let mut selected = vec![0usize; k];
+            let mut scorer = CumulativeScorer::default();
             for _ in iteration_range {
                 if k > n / 2 {
                     pool.copy_from_slice(&pool_template);
@@ -501,7 +492,7 @@ pub fn simple_null_tallies_per_chunk_streams(request: &NullRequest) -> Vec<NullT
                     sample_k_small_reuse(n, k, &mut rng, &mut marks, &mut stamp, &mut selected);
                 }
 
-                let null_es = calc_gsea_stat_cumulative(stats, &selected, gsea_param, score_type);
+                let null_es = scorer.score(stats, &selected, gsea_param, score_type);
                 for ((tally, &size), &score) in
                     out.iter_mut().zip(pathway_sizes).zip(pathway_scores)
                 {
