@@ -220,7 +220,8 @@ Practical rule:
 Set `seed=<int>` to get the same draws in every run, whatever `nproc` is.
 
 Genes with exactly equal scores keep the order in which `ranks` lists them, as in the CLI and the R
-package. Release 0.4.0 orders them at random in each process, so break ties before the call there.
+package. Releases up to 0.4.0 order them at random in each process, so break
+ties before the call there.
 
 ## Returned Results
 

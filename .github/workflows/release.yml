@@ -25,6 +25,7 @@ jobs:
           - name: macos-x86_64
             os: macos-latest
             artifact_name: rsfgsea-x86_64-apple-darwin
+            target: x86_64-apple-darwin
             binary_name: rsfgsea
             archive_ext: tar.gz
           - name: macos-aarch64
@@ -46,8 +47,18 @@ jobs:
         with:
           toolchain: 1.101.0
 
+      # macos-latest is arm64, so the Intel binary needs its own target.
       - name: Build CLI binary
-        run: cargo build -p rsfgsea --release --bin rsfgsea
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.target }}" ]; then
+            rustup target add ${{ matrix.target }}
+            cargo build -p rsfgsea --release --bin rsfgsea --target ${{ matrix.target }}
+            mkdir -p target/release
+            cp target/${{ matrix.target }}/release/${{ matrix.binary_name }} target/release/
+          else
+            cargo build -p rsfgsea --release --bin rsfgsea
+          fi
 
       - name: Package Unix artifact
         if: matrix.archive_ext == 'tar.gz'
