@@ -73,14 +73,6 @@ impl Score {
         self.compare_raw(other) < 0
     }
 
-    pub fn gt_cpp(self, other: Self) -> bool {
-        self.compare_raw(other) > 0
-    }
-
-    pub fn ge_cpp(self, other: Self) -> bool {
-        self.compare_raw(other) >= 0
-    }
-
     pub fn max_ns() -> i64 {
         1_i64 << 30
     }
@@ -208,6 +200,45 @@ pub fn calc_positive_es(ranks: &[i64], p: &[usize], ns_opt: Option<i64>) -> Scor
     }
 
     res
+}
+
+/// The test `score > bound` (or `>=`) for scores that share `ns` and `diff`.
+///
+/// Comparing two scores needs products of four integers. With `ns` and `diff`
+/// fixed, all of it but `coef_ns * diff - ns * coef_const` folds into one
+/// integer limit, so each further score costs two multiplications.
+#[derive(Clone, Copy)]
+struct BoundTest {
+    ns: i64,
+    diff: i64,
+    limit: i64,
+}
+
+impl BoundTest {
+    /// `prepare()` scales ranks to a sum near 2^30, so with fewer than 2^31
+    /// genes every product here fits in an `i64`.
+    #[inline(always)]
+    fn new(ns: i64, diff: i64, bound: Score, strictly: bool) -> Self {
+        debug_assert!(ns >= 0 && bound.ns >= 0 && bound.coef_ns >= 0);
+        debug_assert!(ns < 1 << 31 && diff < 1 << 31 && bound.ns < 1 << 31);
+        let limit = if bound.ns == 0 {
+            // Every score compares equal to a bound without weight.
+            if strictly { i64::MAX } else { i64::MIN }
+        } else {
+            let (bound_ns, bound_coef) = (bound.ns as u64, bound.coef_ns as u64);
+            let scaled = (ns * diff) as u64;
+            let rest = scaled % bound_ns * bound_coef;
+            let floor = (scaled / bound_ns * bound_coef + rest / bound_ns) as i64;
+            let on_bound_passes = !strictly && rest.is_multiple_of(bound_ns);
+            floor - i64::from(on_bound_passes) - ns * bound.coef_const
+        };
+        Self { ns, diff, limit }
+    }
+
+    #[inline(always)]
+    fn passes(self, coef_ns: i64, coef_const: i64) -> bool {
+        coef_ns * self.diff - self.ns * coef_const > self.limit
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -611,19 +642,8 @@ impl EsRulerCompat {
                 }
             }
 
-            if has_cand && {
-                let s = Score {
-                    ns,
-                    coef_ns: cand_y,
-                    diff: nk_diff,
-                    coef_const: cand_x,
-                };
-                if strictly {
-                    s.gt_cpp(bound.score)
-                } else {
-                    s.ge_cpp(bound.score)
-                }
-            } {
+            let above_bound = BoundTest::new(ns, nk_diff, bound.score, strictly);
+            if has_cand && above_bound.passes(cand_y, cand_x) {
                 moves += 1;
                 continue;
             }
@@ -634,18 +654,7 @@ impl EsRulerCompat {
             let mut last = -1_i64;
 
             for i in 0..sample_chunks.chunks.len() {
-                let chunk_score = Score {
-                    ns,
-                    coef_ns: cur_y + sample_chunks.chunk_sum[i],
-                    diff: nk_diff,
-                    coef_const: cur_x,
-                };
-                let above = if strictly {
-                    chunk_score.gt_cpp(bound.score)
-                } else {
-                    chunk_score.ge_cpp(bound.score)
-                };
-                if !above {
+                if !above_bound.passes(cur_y + sample_chunks.chunk_sum[i], cur_x) {
                     cur_y += sample_chunks.chunk_sum[i];
                     cur_x += (self.chunk_last_element[i] as i64)
                         - last
@@ -656,17 +665,7 @@ impl EsRulerCompat {
                     for &pos in &sample_chunks.chunks[i] {
                         cur_y += self.ranks[pos];
                         cur_x += pos as i64 - last - 1;
-                        let elem_score = Score {
-                            ns,
-                            coef_ns: cur_y,
-                            diff: nk_diff,
-                            coef_const: cur_x,
-                        };
-                        if if strictly {
-                            elem_score.gt_cpp(bound.score)
-                        } else {
-                            elem_score.ge_cpp(bound.score)
-                        } {
+                        if above_bound.passes(cur_y, cur_x) {
                             ok = true;
                             has_cand = true;
                             cand_x = cur_x;
@@ -727,7 +726,8 @@ impl EsRulerCompat {
 
 #[cfg(test)]
 mod compare_raw_tests {
-    use super::Score;
+    use super::{BoundTest, Score};
+    use crate::rng_compat::Mt19937Compat;
 
     fn compare_raw_reference(a: Score, b: Score) -> i128 {
         let p1 = a.coef_ns as i128 * a.diff as i128
@@ -747,6 +747,37 @@ mod compare_raw_tests {
         let t3 = p1.checked_mul(b.ns)?;
         let t4 = b.coef_ns.checked_mul(q1)?;
         t3.checked_sub(t4)
+    }
+
+    #[test]
+    fn bound_test_agrees_with_score_comparison() {
+        let mut rng = Mt19937Compat::new(7);
+        let mut draw = |max: u32| (rng.next_u32() % max) as i64;
+        let mut ties = 0;
+        for round in 0..200_000 {
+            // Small ranges make ties common, large ones reach the size limits.
+            let max = if round % 2 == 0 { 6 } else { 1 << 30 };
+            let score = |ns: i64, coef: i64, diff: i64, gaps: i64| Score {
+                ns,
+                coef_ns: coef.min(ns),
+                diff,
+                coef_const: gaps.min(diff),
+            };
+            let bound = score(draw(max), draw(max), draw(max) + 1, draw(max));
+            let probe = score(draw(max), draw(max), bound.diff, draw(max));
+            for strictly in [true, false] {
+                let passes = BoundTest::new(probe.ns, probe.diff, bound, strictly)
+                    .passes(probe.coef_ns, probe.coef_const);
+                let expected = if strictly {
+                    probe.compare_raw(bound) > 0
+                } else {
+                    probe.compare_raw(bound) >= 0
+                };
+                assert_eq!(passes, expected, "{probe:?} {bound:?} {strictly}");
+            }
+            ties += usize::from(probe.compare_raw(bound) == 0);
+        }
+        assert!(ties > 1000);
     }
 
     #[test]
