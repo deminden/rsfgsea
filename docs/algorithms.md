@@ -205,6 +205,25 @@ The important consequences are:
 
 If you change any of those, parity tests are the first thing to revisit.
 
+## How The Implementation Stays Fast And Exact
+
+Speed work must not change results. Each shortcut below gives the same bits as the direct
+calculation, or falls back to it.
+
+- **Multilevel sampling** accepts a swap when the sample still scores above the level's bound. Scores
+  are compared as integers against one limit per proposal. A position that passed before is checked
+  first and usually settles the proposal without a scan.
+- **Decor multilevel sampling** updates the running sums only where a swap changed them. The updated
+  score decides only when it is further from the bound than the possible rounding error. Closer calls
+  use the full score.
+- **Permutations** are drawn serially from one random stream and scored in parallel, so the output
+  does not depend on the number of workers.
+- **Blitz calibration** consumes random numbers exactly like NumPy. Long runs of equal additions
+  between hits are taken in one step while every addition would round the same way.
+
+`RSFGSEA_FAST_NONEXACT_SIMPLE=1` gives each chunk of permutations its own random stream. It is meant
+for scaling studies only: its results do not match fgsea draw for draw.
+
 Current compatibility note:
 
 - upstream `fgsea` has a user-visible single-pathway simple-stage RNG quirk

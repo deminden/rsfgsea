@@ -4,7 +4,7 @@ This project documents three user-facing GSEA tracks: decor first, classic fgsea
 
 There are four user-facing entrypoints:
 
-- Rust library: use the `fgsea*` APIs from `rsfgsea`
+- Rust library: use `run_fgsea`, `run_decor`, and `fgsea_blitz_with_options` from `rsfgsea`
 - CLI: run preranked enrichment from files
 - Python bindings: call the same decor, classic, and blitz workflows from Python
 - R package: use fgsea-shaped wrappers backed by the same Rust core
@@ -17,6 +17,7 @@ Start here:
 - [Algorithm Guide](./algorithms.md)
 - [Development Guide](./development.md)
 - [Reproducibility Guide](./reproducibility.md)
+- [Changelog](../CHANGELOG.md)
 
 Suggested reading order:
 

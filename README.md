@@ -7,7 +7,7 @@ High-performance Rust implementation of preranked Gene Set Enrichment Analysis (
 - **rsfgsea-decor**: A redundancy-aware preranked GSEA method that downweights pathway genes with high expression-derived within-pathway correlation. Decor uses validated presets (`sensitive`, `balanced`, `specific`, `strict`), with `balanced` as the release default, plus an optional 0-100 stringency ladder for preset autoswitching.
 - **Classic fgsea Parity**: Reproduces fgsea-style simple and multilevel workflows with NES, adjusted p-values, and `log2err`. On the current 5,324-result CPU multilevel audit, ES and NES are exact, while maximum p-value and FDR errors are `8.3e-17` and `2.8e-16` (see [Precision vs R](#precision-vs-r)).
 - **Native Blitz Mode**: Adds `mode=blitz` across Rust, CLI, Python, and R with native Rust execution against the locked `blitzgsea 1.3.54` reference. The current large audit reaches floating-point-scale maximum errors: ES `4.4e-16`, NES `3.3e-15`, p-value `1.8e-15`, and FDR `2.7e-15`.
-- **Fast Core Algorithms**: Uses \(O(k)\) ES kernels and size-group batching to avoid redundant work. Benchmark claims and their exact protocols are kept in the [Reproducibility Guide](./docs/reproducibility.md).
+- **Fast Core Algorithms**: Uses \(O(k)\) ES kernels, size-group batching, and samplers that update running totals instead of rescoring each proposal. Benchmark claims and their exact protocols are kept in the [Reproducibility Guide](./docs/reproducibility.md).
 - **Built-In Plotting**: Writes single-pathway enrichment plots and multi-pathway GSEA table plots as PNG directly from Rust, CLI, Python, and R.
 - **Hybrid CPU/GPU Engine (Experimental)**: WebGPU accelerates large simple-stage screening/null generation, while multilevel refinement uses the parity-focused CPU kernel.
 
@@ -77,7 +77,11 @@ that cache unless `--blitz-signature-cache` is passed. It rejects `gpu`, `method
 
 ### As a Crate
 
-Add to `Cargo.toml`:
+The `FgseaOptions` interface below is new in 0.5.0, which is not released yet. Release
+0.4.0 on crates.io has the older functions with positional arguments. See the
+[changelog](./CHANGELOG.md) for how they map.
+
+Use the released version:
 ```toml
 [dependencies]
 rsfgsea = "0.4.0"
@@ -183,6 +187,7 @@ print(res[, c("pathway", "nes", "pval")])
 Notes:
 - installing from a checkout downloads the Rust dependencies; the R source tarball attached to
   each GitHub release bundles them for offline installs
+- Rust 1.97.1 or newer is required
 - default installs are CPU-only
 - local GPU builds are available with `RSFGSEAR_ENABLE_GPU=1 R CMD INSTALL r-pkg/rsfgseaR`
 - `pathways` can be a named list or a GMT path, and `stats` can be a named numeric vector or a ranked-list file path
@@ -294,6 +299,7 @@ Project documentation is split into compact guides in [`docs/`](./docs/README.md
 - [`docs/algorithms.md`](./docs/algorithms.md)
 - [`docs/development.md`](./docs/development.md)
 - [`docs/reproducibility.md`](./docs/reproducibility.md)
+- [`CHANGELOG.md`](./CHANGELOG.md)
 
 ## Input Format
 
@@ -350,6 +356,8 @@ relative to one another.
 Notes:
 - there were no missing pathways, size mismatches, leading-edge mismatches, or finite-class mismatches
 - release outputs from `nproc=1` and `nproc=16` were byte-identical
+- the audit ran on 0.4.0; the refactor and speed work since then kept CLI output byte-identical in
+  38 comparison runs across all modes, so it was not repeated
 - for strict parity, `rsfgsea` currently preserves an upstream `fgsea`
   single-pathway simple-stage RNG quirk; this compatibility behavior should be
   removed once upstream `fgsea` fixes it

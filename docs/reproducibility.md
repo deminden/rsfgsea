@@ -63,7 +63,36 @@ When you need to validate behavior against R:
 
 ## Benchmark Reference
 
-Benchmarked on **AMD Ryzen 9 7950X3D**. Times are **median of 5 runs** after one warmup run.
+Unless a section says otherwise: benchmarked on **AMD Ryzen 9 7950X3D**, times are **median of 5 runs** after one warmup run.
+
+### Speed Since 0.4.0
+
+The development version against release 0.4.0. Both write byte-identical result files. Each number is
+the shortest wall time of the whole CLI run in seconds, start-up and file reading included.
+
+| Workload | Apple M5: 0.4.0 | Apple M5: now | Xeon Gold 6152: 0.4.0 | Xeon Gold 6152: now |
+| :--- | ---: | ---: | ---: | ---: |
+| Multilevel, 1 worker | 2.81 | 0.97 | 7.29 | 3.56 |
+| Multilevel, 8 workers | 0.96 | 0.27 | 2.10 | 0.74 |
+| Simple, 10k permutations, 1 worker | 1.07 | 0.93 | 4.46 | 3.06 |
+| Simple, 10k permutations, 8 workers | 1.05 | 0.21 | 4.40 | 0.49 |
+| Decor multilevel, 1 worker | 2.49 | 0.78 | 7.89 | 3.85 |
+| Decor multilevel, 8 workers | 0.60 | 0.17 | 1.23 | 0.56 |
+| Blitz, 100 permutations per anchor, 1 worker | 1.90 | 0.20 | 4.77 | 0.54 |
+
+Protocol:
+
+- input: 12,000 mouse genes and 1,457 Reactome pathways, `minSize=15`, `seed=42`, and `maxSize=500`
+  (`150` for decor)
+- multilevel uses `nPermSimple=1000`; decor uses `300` with one worker and `1000` with eight, so its
+  two rows do not show thread scaling
+- old and new binaries ran in alternation, three rounds on the Xeon
+- each version was built with its own pinned toolchain: Rust 1.97.1 for 0.4.0 and 1.101.0 now
+- peak memory of the multilevel run rose from 16 to 20 MB with one worker and from 31 to 36 MB with
+  eight
+
+The other timings on this page were measured on 0.4.0 or earlier and have not been repeated. In
+particular, simple mode now scales with the number of workers, which the older tables do not show.
 
 ### Local Optimization Benchmark
 
@@ -284,7 +313,8 @@ quality between classic fgsea and Blitz.
 There were no missing pathways, size mismatches, leading-edge mismatches, or
 finite-class mismatches. Release outputs from one and 16 workers were
 byte-identical. The exact audit metadata is
-[`docs/evidence/classic-latest.json`](./evidence/classic-latest.json).
+[`docs/evidence/classic-latest.json`](./evidence/classic-latest.json). It was measured on 0.4.0.
+Later changes were checked for byte-identical CLI output against 0.4.0 instead.
 
 ### GPU Parity vs R
 

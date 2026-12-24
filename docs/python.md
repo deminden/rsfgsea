@@ -9,6 +9,8 @@ cd crates/rsfgseapy
 maturin develop --release
 ```
 
+Building needs Rust 1.97.1 or newer and Python 3.10 or newer.
+
 For GPU-enabled builds:
 
 ```bash
@@ -31,6 +33,7 @@ Important options:
 - `decor_expression=None`
 - `decor_preset=None` (defaults to `balanced`)
 - `decor_stringency=None`
+- `decor_weight_formula`, `decor_alpha`, `decor_threshold`, `decor_gamma`, `decor_penalty_floor`, `decor_scale_epsilon`: expert overrides of single preset parameters
 - `decor_cache_mode="auto" | "reuse" | "rebuild"`
 - `decor_correlation="pearson"`
 - `decor_redundancy="positive_mean" | "abs_mean"`
@@ -190,6 +193,14 @@ Use this rule:
 - leave `seed=None` for a fresh random run, or set `seed=<int>` for reproducibility
 - tune `nPermSimple` if you want a different wrapper screening budget
 - set `nperm` only when you deliberately want simple mode
+
+## Reproducible Results
+
+Set `seed=<int>` to get the same draws in every run, whatever `nproc` is.
+
+Known limitation: genes with exactly equal scores are currently ordered at random in each Python
+process, so results can differ between seeded runs when `ranks` contains ties. Break ties before the
+call if you need identical output. The CLI and the R package keep the input order of tied genes.
 
 ## Result Shape
 
