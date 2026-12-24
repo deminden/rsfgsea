@@ -29,12 +29,18 @@ pub(crate) fn run_multilevel_group(
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
     let min_es = obs_es_list.iter().copied().fold(f64::INFINITY, f64::min);
-    if max_es >= 0.0 {
-        es_pos.extend(max_es.abs(), seed, eps);
-    }
-    if min_es < 0.0 {
-        es_neg.extend(min_es.abs(), seed, eps);
-    }
+    rayon::join(
+        || {
+            if max_es >= 0.0 {
+                es_pos.extend(max_es.abs(), seed, eps);
+            }
+        },
+        || {
+            if min_es < 0.0 {
+                es_neg.extend(min_es.abs(), seed, eps);
+            }
+        },
+    );
 
     let one_sided = score_type != ScoreType::Std;
     obs_es_list
