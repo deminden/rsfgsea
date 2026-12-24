@@ -34,10 +34,10 @@
 - `ExecutionPlan`, `resolve_execution_plan`, and `parse_interface_mode`. Use `GseaRequest`.
 - `DecorPreset::SUPPORTED` and `DecorWeightFormula::SUPPORTED`. Use `Keyword::names()`.
 
-### Known issues
+### Fixed
 
-- In Python, genes with tied scores are ordered at random in each process, so seeded runs can differ
-  when the ranks contain ties. This also affects 0.4.0.
+- In Python, genes with tied scores keep the order of the `ranks` dict. Before, their order was random
+  in each process, so seeded runs could differ.
 
 ## 0.4.0
 
