@@ -161,14 +161,12 @@ pub(crate) fn run(
                         .fetch_add(ml_start.elapsed().as_micros() as u64, Ordering::Relaxed);
 
                     let denom_prob = (mode_fraction + 1) as f64 / (n_perm + 1) as f64;
-                    let mut p_value_ml = (tail.p_value / denom_prob).min(1.0);
+                    let mut p_value_ml = (tail / denom_prob).min(1.0);
                     let log2err = if p_value_ml < eps {
                         p_value_ml = eps;
                         None
-                    } else if tail.is_cp_ge_half {
-                        Some(multilevel_error(p_value_ml, sample_size))
                     } else {
-                        None
+                        Some(multilevel_error(p_value_ml, sample_size))
                     };
 
                     Some(EnrichmentResult {

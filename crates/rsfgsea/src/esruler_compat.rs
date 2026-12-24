@@ -1,9 +1,8 @@
-#![allow(dead_code)]
-#![allow(unused_assignments)]
+//! Port of fgsea's EsRuler: multilevel splitting Monte Carlo for small p-values.
+
 #![allow(clippy::needless_range_loop)]
 
 use crate::rng_compat::{Mt19937Compat, combination, uid_wrapper};
-use special::Gamma;
 
 pub fn beta_mean_log(a: usize, b: usize) -> f64 {
     if a > b {
@@ -16,12 +15,6 @@ pub fn beta_mean_log(a: usize, b: usize) -> f64 {
     s
 }
 
-pub fn multilevel_error_level(level: usize, sample_size: usize) -> f64 {
-    let single_level_error =
-        (((sample_size + 1) as f64) / 2.0).trigamma() - ((sample_size + 1) as f64).trigamma();
-    ((level as f64) * single_level_error).sqrt() / 2.0_f64.ln()
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Score {
     pub ns: i64,
@@ -31,10 +24,6 @@ pub struct Score {
 }
 
 impl Score {
-    pub fn get_double(self) -> f64 {
-        (self.coef_ns as f64 / self.ns as f64) - (self.coef_const as f64 / self.diff as f64)
-    }
-
     pub fn numerator(self) -> i128 {
         self.coef_ns as i128 * self.diff as i128 - self.coef_const as i128 * self.ns as i128
     }
@@ -82,10 +71,6 @@ impl Score {
 
     pub fn lt_cpp(self, other: Self) -> bool {
         self.compare_raw(other) < 0
-    }
-
-    pub fn le_cpp(self, other: Self) -> bool {
-        self.compare_raw(other) <= 0
     }
 
     pub fn gt_cpp(self, other: Self) -> bool {
@@ -247,46 +232,28 @@ impl SampleChunks {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct PerturbateResult {
-    moves: i32,
-    iters: i32,
-}
-
 #[derive(Clone, Debug)]
 pub struct EsRulerCompat {
-    log_status: bool,
     ranks: Vec<i64>,
     gene_hashes: Vec<u64>,
     sample_size: usize,
     pathway_size: usize,
     moves_scale: f64,
-    incorrect_ruler: bool,
     current_samples: Vec<Vec<usize>>,
-    old_samples_start: usize,
     levels: Vec<Level>,
     chunk_last_element: Vec<usize>,
     chunks_number: usize,
 }
 
 impl EsRulerCompat {
-    pub fn new(
-        ranks: Vec<i64>,
-        sample_size: usize,
-        pathway_size: usize,
-        moves_scale: f64,
-        log_status: bool,
-    ) -> Self {
+    pub fn new(ranks: Vec<i64>, sample_size: usize, pathway_size: usize, moves_scale: f64) -> Self {
         Self {
-            log_status,
             gene_hashes: vec![0; ranks.len()],
             ranks,
             sample_size,
             pathway_size,
             moves_scale,
-            incorrect_ruler: false,
             current_samples: vec![Vec::new(); sample_size],
-            old_samples_start: 0,
             levels: Vec::new(),
             chunk_last_element: Vec::new(),
             chunks_number: 0,
@@ -301,7 +268,7 @@ impl EsRulerCompat {
         res
     }
 
-    fn resample_genesets(&mut self, rng: &mut Mt19937Compat) -> bool {
+    fn resample_genesets(&mut self, rng: &mut Mt19937Compat) {
         let mut stats: Vec<(Gsea, bool, usize)> = Vec::with_capacity(self.sample_size);
         for sample_id in 0..self.sample_size {
             let sample_es_pos =
@@ -343,7 +310,7 @@ impl EsRulerCompat {
         }
 
         if start_from == self.sample_size {
-            return true;
+            return;
         }
 
         let mut level = Level {
@@ -369,9 +336,7 @@ impl EsRulerCompat {
             new_sets.push(self.current_samples[s.2].clone());
         }
 
-        self.old_samples_start = start_from;
         self.current_samples = new_sets;
-        true
     }
 
     pub fn extend(&mut self, es_double: f64, seed: u64, eps: f64) {
@@ -389,10 +354,7 @@ impl EsRulerCompat {
             self.current_samples[sample_id] = s;
         }
 
-        if !self.resample_genesets(&mut rng) {
-            self.incorrect_ruler = true;
-            return;
-        }
+        self.resample_genesets(&mut rng);
 
         self.chunks_number = ((self.pathway_size as f64).sqrt() as usize).max(1);
         self.chunk_last_element = vec![0usize; self.chunks_number];
@@ -406,7 +368,6 @@ impl EsRulerCompat {
         };
 
         let mut adj_log_pval = 0.0;
-        let mut level_num = 1usize;
 
         while self
             .levels
@@ -457,15 +418,16 @@ impl EsRulerCompat {
 
             while n_accepted < need_accepted {
                 for chunk in samples_chunks.iter_mut().take(self.sample_size) {
-                    let pr = self.perturbate(k, chunk, self.levels.last().unwrap().bound, &mut rng);
-                    n_accepted += pr.moves;
+                    let moves =
+                        self.perturbate(k, chunk, self.levels.last().unwrap().bound, &mut rng);
+                    n_accepted += moves;
                 }
                 n_iterations += 1;
             }
 
             for _ in 0..n_iterations {
                 for chunk in samples_chunks.iter_mut().take(self.sample_size) {
-                    let _ = self.perturbate(k, chunk, self.levels.last().unwrap().bound, &mut rng);
+                    self.perturbate(k, chunk, self.levels.last().unwrap().bound, &mut rng);
                 }
             }
 
@@ -477,21 +439,17 @@ impl EsRulerCompat {
             }
 
             let last_size = self.levels.len();
-            if !self.resample_genesets(&mut rng) {
-                self.incorrect_ruler = true;
-            }
+            self.resample_genesets(&mut rng);
             if last_size == self.levels.len() {
                 break;
             }
-
-            level_num += 1;
-            let _ = level_num;
         }
     }
 
-    pub fn get_pvalue(&self, es_double: f64, _eps: f64, sign: bool) -> (f64, bool, f64) {
-        if self.incorrect_ruler || self.levels.is_empty() {
-            return (f64::NAN, true, f64::NAN);
+    /// Tail probability of `es_double` on the ruler.
+    pub fn get_pvalue(&self, es_double: f64, sign: bool) -> f64 {
+        if self.levels.is_empty() {
+            return f64::NAN;
         }
 
         let es_score = Score {
@@ -506,7 +464,6 @@ impl EsRulerCompat {
         };
 
         let mut adj_log_pval = 0.0;
-        let mut lvls_var = 0.0;
 
         for lvl in &self.levels {
             if es.le_cpp(lvl.bound) {
@@ -526,23 +483,15 @@ impl EsRulerCompat {
                 let numerator = if sign { cnt_last } else { cnt_positive };
                 if numerator == 0 {
                     adj_log_pval += beta_mean_log(1, self.sample_size);
-                    return (adj_log_pval.exp().clamp(0.0, 1.0), true, f64::NAN);
+                    return adj_log_pval.exp().clamp(0.0, 1.0);
                 }
 
                 adj_log_pval += beta_mean_log(numerator, self.sample_size);
-                lvls_var +=
-                    (numerator as f64).trigamma() - ((self.sample_size + 1) as f64).trigamma();
-
-                return (
-                    adj_log_pval.exp().clamp(0.0, 1.0),
-                    true,
-                    lvls_var.sqrt() / 2.0_f64.ln(),
-                );
+                return adj_log_pval.exp().clamp(0.0, 1.0);
             }
 
             let nhigh = lvl.high_scores.len() + 1;
             adj_log_pval += beta_mean_log(nhigh, self.sample_size);
-            lvls_var += (nhigh as f64).trigamma() - ((self.sample_size + 1) as f64).trigamma();
         }
 
         let last = self.levels.last().unwrap();
@@ -558,64 +507,22 @@ impl EsRulerCompat {
         let numerator = if sign { cnt_last } else { cnt_positive };
         if numerator == 0 {
             adj_log_pval += beta_mean_log(1, last.high_scores.len());
-            return (adj_log_pval.exp().clamp(0.0, 1.0), true, f64::NAN);
+            return adj_log_pval.exp().clamp(0.0, 1.0);
         }
 
         adj_log_pval += beta_mean_log(numerator, last.high_scores.len());
-        lvls_var +=
-            (numerator as f64).trigamma() - ((last.high_scores.len() + 1) as f64).trigamma();
-
-        (
-            adj_log_pval.exp().clamp(0.0, 1.0),
-            true,
-            lvls_var.sqrt() / 2.0_f64.ln(),
-        )
+        adj_log_pval.exp().clamp(0.0, 1.0)
     }
 
+    /// Propose `max(k / 10, 1)` swaps and return how many were accepted.
     fn perturbate(
         &self,
         k: usize,
         sample_chunks: &mut SampleChunks,
         bound: Gsea,
         rng: &mut Mt19937Compat,
-    ) -> PerturbateResult {
-        let iters = (k as f64 * 0.1) as i32;
-        self.perturbate_iters(k, sample_chunks, bound, rng, iters.max(1))
-    }
-
-    fn perturbate_iters(
-        &self,
-        k: usize,
-        sample_chunks: &mut SampleChunks,
-        bound: Gsea,
-        rng: &mut Mt19937Compat,
-        need_iters: i32,
-    ) -> PerturbateResult {
-        self.perturbate_until(k, sample_chunks, bound, rng, |_, iters| iters >= need_iters)
-    }
-
-    #[allow(dead_code)]
-    fn perturbate_success(
-        &self,
-        k: usize,
-        sample_chunks: &mut SampleChunks,
-        bound: Gsea,
-        rng: &mut Mt19937Compat,
-        need_successes: i32,
-    ) -> PerturbateResult {
-        self.perturbate_until(k, sample_chunks, bound, rng, |moves, _| {
-            moves >= need_successes
-        })
-    }
-
-    fn perturbate_until<F: Fn(i32, i32) -> bool>(
-        &self,
-        k: usize,
-        sample_chunks: &mut SampleChunks,
-        bound: Gsea,
-        rng: &mut Mt19937Compat,
-        stop: F,
-    ) -> PerturbateResult {
+    ) -> i32 {
+        let need_iters = ((k as f64 * 0.1) as i32).max(1);
         let n = self.ranks.len();
 
         let mut ns = 0_i64;
@@ -633,16 +540,14 @@ impl EsRulerCompat {
         let mut cand_y = 0_i64;
 
         let mut moves = 0_i32;
-        let mut iters = 0_i32;
 
         let nk_diff = (n - k) as i64;
-        while !stop(moves, iters) {
-            iters += 1;
+        for _ in 0..need_iters {
             let old_ind = uid_wrapper(0, k - 1, rng);
 
             // Find chunk containing old_ind using cumulative lengths.
             let mut old_chunk_ind = 0usize;
-            let mut old_ind_in_chunk = 0usize;
+            let old_ind_in_chunk: usize;
             let old_val: usize;
             {
                 let mut tmp = old_ind;
@@ -816,7 +721,7 @@ impl EsRulerCompat {
             }
         }
 
-        PerturbateResult { moves, iters }
+        moves
     }
 }
 

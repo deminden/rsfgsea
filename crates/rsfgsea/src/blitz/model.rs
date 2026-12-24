@@ -1,12 +1,12 @@
 //! Null model: anchor permutations, gamma fits and smoothing.
 
 use super::compat::NumpyMt19937;
-use super::enrichment::{enrichment_score_for_hits, enrichment_score_for_hits_u32};
+use super::enrichment::enrichment_score_for_hits;
 use super::gamma_fit::{GammaFitScratch, fit_gamma_floc0_with_scratch};
 use super::signature::{BlitzSignature, CleanedPathway, max_cleaned_library_size};
 use super::smoothing::{LinearInterp, lowess_interpolation};
 use crate::core::BlitzOptions;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -61,10 +61,8 @@ pub(super) struct AnchorScratch {
     pub(super) neg: Vec<f64>,
     pub(super) abs_samples: Vec<f64>,
     pub(super) neg_abs: Vec<f64>,
-    pub(super) permutation: Vec<usize>,
-    pub(super) permutation_u32: Vec<u32>,
-    pub(super) sorted_hits: Vec<usize>,
-    pub(super) sorted_hits_u32: Vec<u32>,
+    pub(super) permutation: Vec<u32>,
+    pub(super) sorted_hits: Vec<u32>,
     pub(super) gamma_fit: GammaFitScratch,
 }
 
@@ -77,9 +75,7 @@ impl AnchorScratch {
             abs_samples: Vec::with_capacity(permutations),
             neg_abs: Vec::with_capacity(permutations),
             permutation: Vec::with_capacity(signature_len),
-            permutation_u32: Vec::with_capacity(signature_len),
             sorted_hits: Vec::new(),
-            sorted_hits_u32: Vec::new(),
             gamma_fit: GammaFitScratch::new(permutations),
         }
     }
@@ -357,34 +353,14 @@ pub(super) fn estimate_anchor(
     scratch: &mut AnchorScratch,
 ) -> Result<AnchorFit> {
     scratch.es.clear();
-    if let Ok(n_u32) = u32::try_from(signature.abs_scores.len()) {
-        for _ in 0..options.permutations {
-            let hits = rng.choice_without_replacement_u32_into(
-                n_u32,
-                set_size,
-                &mut scratch.permutation_u32,
-            );
-            let value = enrichment_score_for_hits_u32(
-                &signature.abs_scores,
-                hits,
-                &mut scratch.sorted_hits_u32,
-            );
-            if value.is_finite() {
-                scratch.es.push(value);
-            }
-        }
-    } else {
-        for _ in 0..options.permutations {
-            let hits = rng.choice_without_replacement_into(
-                signature.abs_scores.len(),
-                set_size,
-                &mut scratch.permutation,
-            );
-            let value =
-                enrichment_score_for_hits(&signature.abs_scores, hits, &mut scratch.sorted_hits);
-            if value.is_finite() {
-                scratch.es.push(value);
-            }
+    let n = u32::try_from(signature.abs_scores.len())
+        .context("blitz calibration supports at most 2^32 - 1 genes")?;
+    for _ in 0..options.permutations {
+        let hits = rng.choice_without_replacement_into(n, set_size, &mut scratch.permutation);
+        let value =
+            enrichment_score_for_hits(&signature.abs_scores, hits, &mut scratch.sorted_hits);
+        if value.is_finite() {
+            scratch.es.push(value);
         }
     }
     if scratch.es.is_empty() {

@@ -1,22 +1,18 @@
-#![allow(dead_code)]
+//! Random number generators that reproduce fgsea, R and NumPy draw for draw.
 
 use crate::keyword::keyword_enum;
 
-// FGSEA-compatible RNG helpers:
-// - MT19937 engine compatible with boost::mt19937
-// - uid_wrapper rejection sampling
-// - combination() sampling used by fgsea C++ core
-
+/// MT19937 as in `boost::mt19937`, R and NumPy.
+#[derive(Clone)]
 pub struct Mt19937Compat {
     mt: [u32; 624],
     idx: usize,
 }
 
-pub struct RMt19937SeedCompat {
-    mt: [u32; 624],
-    mti: usize,
-}
+/// R's Mersenne-Twister stream after `set.seed()`.
+pub struct RMt19937SeedCompat(Mt19937Compat);
 
+/// R's L'Ecuyer-CMRG stream after `set.seed()`.
 pub struct RLecuyerCmrgSeedCompat {
     s: [u32; 6],
 }
@@ -45,18 +41,18 @@ impl Mt19937Compat {
     fn twist(&mut self) {
         const N: usize = 624;
         const M: usize = 397;
-        const MATRIX_A: u32 = 0x9908B0DF;
-        const UPPER_MASK: u32 = 0x8000_0000;
-        const LOWER_MASK: u32 = 0x7FFF_FFFF;
-
-        for i in 0..N {
-            let x = (self.mt[i] & UPPER_MASK) | (self.mt[(i + 1) % N] & LOWER_MASK);
-            let mut xa = x >> 1;
-            if (x & 1) != 0 {
-                xa ^= MATRIX_A;
-            }
-            self.mt[i] = self.mt[(i + M) % N] ^ xa;
+        let mix = |high: u32, low: u32| {
+            let y = (high & 0x8000_0000) | (low & 0x7FFF_FFFF);
+            (y >> 1) ^ if y & 1 == 0 { 0 } else { 0x9908_B0DF }
+        };
+        let mt = &mut self.mt;
+        for i in 0..N - M {
+            mt[i] = mt[i + M] ^ mix(mt[i], mt[i + 1]);
         }
+        for i in N - M..N - 1 {
+            mt[i] = mt[i + M - N] ^ mix(mt[i], mt[i + 1]);
+        }
+        mt[N - 1] = mt[M - 1] ^ mix(mt[N - 1], mt[0]);
         self.idx = 0;
     }
 
@@ -74,81 +70,12 @@ impl Mt19937Compat {
         y ^= y >> 18;
         y
     }
-
-    pub fn next_unif(&mut self) -> f64 {
-        // Approximation of R's unif generation from 32-bit integer stream.
-        (self.next_u32() as f64) / (u32::MAX as f64 + 1.0)
-    }
 }
 
-impl RMt19937SeedCompat {
-    pub fn from_r_set_seed(seed: u32) -> Self {
-        // Mirrors R's RNG_Init(MERSENNE_TWISTER, seed) path:
-        // - 50 rounds of LCG scrambling
-        // - fill 625 seed slots with the same LCG
-        // - FixupSeeds(initial=1): i_seed[0] = 624
-        let mut s = seed;
-        for _ in 0..50 {
-            s = s.wrapping_mul(69069).wrapping_add(1);
-        }
-
-        let mut i_seed = [0u32; 625];
-        for slot in &mut i_seed {
-            s = s.wrapping_mul(69069).wrapping_add(1);
-            *slot = s;
-        }
-        i_seed[0] = 624;
-
-        let mut mt = [0u32; 624];
-        mt.copy_from_slice(&i_seed[1..]);
-        Self { mt, mti: 624 }
-    }
-
-    fn fixup(x: f64) -> f64 {
-        // Same as R's fixup(): avoid exact 0 and 1.
-        const I2_32M1: f64 = 2.328_306_437_080_797e-10; // 1/(2^32 - 1)
-        if x <= 0.0 {
-            return 0.5 * I2_32M1;
-        }
-        if (1.0 - x) <= 0.0 {
-            return 1.0 - 0.5 * I2_32M1;
-        }
-        x
-    }
-
-    fn next_unif_r(&mut self) -> f64 {
-        // R's MT_genrand() for Mersenne-Twister.
-        const N: usize = 624;
-        const M: usize = 397;
-        const MATRIX_A: u32 = 0x9908_B0DF;
-        const UPPER_MASK: u32 = 0x8000_0000;
-        const LOWER_MASK: u32 = 0x7FFF_FFFF;
-
-        if self.mti >= N {
-            let mag01 = [0u32, MATRIX_A];
-            for kk in 0..(N - M) {
-                let y = (self.mt[kk] & UPPER_MASK) | (self.mt[kk + 1] & LOWER_MASK);
-                self.mt[kk] = self.mt[kk + M] ^ (y >> 1) ^ mag01[(y & 0x1) as usize];
-            }
-            for kk in (N - M)..(N - 1) {
-                let y = (self.mt[kk] & UPPER_MASK) | (self.mt[kk + 1] & LOWER_MASK);
-                self.mt[kk] = self.mt[kk - (N - M)] ^ (y >> 1) ^ mag01[(y & 0x1) as usize];
-            }
-            let y = (self.mt[N - 1] & UPPER_MASK) | (self.mt[0] & LOWER_MASK);
-            self.mt[N - 1] = self.mt[M - 1] ^ (y >> 1) ^ mag01[(y & 0x1) as usize];
-            self.mti = 0;
-        }
-
-        let mut y = self.mt[self.mti];
-        self.mti += 1;
-        y ^= y >> 11;
-        y ^= (y << 7) & 0x9D2C_5680;
-        y ^= (y << 15) & 0xEFC6_0000;
-        y ^= y >> 18;
-
-        let u = (y as f64) * 2.328_306_436_538_696_3e-10; // 1/2^32
-        Self::fixup(u)
-    }
+/// R's `unif_rand()` and the integer sampling built on it.
+pub trait RUniform {
+    /// One draw from `unif_rand()`.
+    fn next_unif_r(&mut self) -> f64;
 
     fn rbits(&mut self, bits: i32) -> u64 {
         // R's rbits(): generate integer chunks from floor(unif_rand()*65536).
@@ -195,19 +122,11 @@ impl RMt19937SeedCompat {
         }
     }
 
-    pub fn sample_int_one(&mut self, n: usize) -> usize {
-        self.sample_int_one_with_kind(n, RSampleKind::Rejection)
-    }
-
-    pub fn sample_int_one_with_kind(&mut self, n: usize, sample_kind: RSampleKind) -> usize {
+    fn sample_int_one_with_kind(&mut self, n: usize, sample_kind: RSampleKind) -> usize {
         (self.r_unif_index_with_kind(n as u64, sample_kind) + 1) as usize
     }
 
-    pub fn sample_int_no_replace(&mut self, n: usize, size: usize) -> Vec<usize> {
-        self.sample_int_no_replace_with_kind(n, size, RSampleKind::Rejection)
-    }
-
-    pub fn sample_int_no_replace_with_kind(
+    fn sample_int_no_replace_with_kind(
         &mut self,
         n: usize,
         size: usize,
@@ -232,16 +151,56 @@ impl RMt19937SeedCompat {
         out
     }
 
-    pub fn consume_sample_shuffle(&mut self, n: usize) {
-        self.consume_sample_shuffle_with_kind(n, RSampleKind::Rejection);
-    }
-
-    pub fn consume_sample_shuffle_with_kind(&mut self, n: usize, sample_kind: RSampleKind) {
+    fn consume_sample_shuffle_with_kind(&mut self, n: usize, sample_kind: RSampleKind) {
         // Mirrors R's sample(1:n) uniform no-replacement path in do_sample():
         // draws R_unif_index(dn) for dn = n, n-1, ..., 1.
         for dn in (1..=n).rev() {
             let _ = self.r_unif_index_with_kind(dn as u64, sample_kind);
         }
+    }
+}
+
+impl RMt19937SeedCompat {
+    pub fn from_r_set_seed(seed: u32) -> Self {
+        // Mirrors R's RNG_Init(MERSENNE_TWISTER, seed) path:
+        // - 50 rounds of LCG scrambling
+        // - fill 625 seed slots with the same LCG
+        // - FixupSeeds(initial=1): i_seed[0] = 624
+        let mut s = seed;
+        for _ in 0..50 {
+            s = s.wrapping_mul(69069).wrapping_add(1);
+        }
+
+        let mut i_seed = [0u32; 625];
+        for slot in &mut i_seed {
+            s = s.wrapping_mul(69069).wrapping_add(1);
+            *slot = s;
+        }
+        i_seed[0] = 624;
+
+        let mut mt = [0u32; 624];
+        mt.copy_from_slice(&i_seed[1..]);
+        Self(Mt19937Compat { mt, idx: 624 })
+    }
+}
+
+/// R's `fixup()`: keep draws away from exactly 0 and 1.
+fn fixup(x: f64) -> f64 {
+    const I2_32M1: f64 = 2.328_306_437_080_797e-10; // 1/(2^32 - 1)
+    if x <= 0.0 {
+        return 0.5 * I2_32M1;
+    }
+    if (1.0 - x) <= 0.0 {
+        return 1.0 - 0.5 * I2_32M1;
+    }
+    x
+}
+
+impl RUniform for RMt19937SeedCompat {
+    #[inline]
+    fn next_unif_r(&mut self) -> f64 {
+        let u = (self.0.next_u32() as f64) * 2.328_306_436_538_696_3e-10; // 1/2^32
+        fixup(u)
     }
 }
 
@@ -263,7 +222,9 @@ impl RLecuyerCmrgSeedCompat {
         }
         Self { s: state }
     }
+}
 
+impl RUniform for RLecuyerCmrgSeedCompat {
     fn next_unif_r(&mut self) -> f64 {
         // Mirrors R's unif_rand() L'Ecuyer-CMRG branch in RNG.c.
         const M1: i64 = 4_294_967_087;
@@ -296,78 +257,6 @@ impl RLecuyerCmrgSeedCompat {
 
         let z = if p1 > p2 { p1 - p2 } else { p1 - p2 + M1 };
         (z as f64) * NORMC
-    }
-
-    fn rbits(&mut self, bits: i32) -> u64 {
-        // Same integer extraction used by R_unif_index.
-        let mut v: u64 = 0;
-        let mut n = 0;
-        while n <= bits {
-            let v1 = (self.next_unif_r() * 65536.0).floor() as u64;
-            v = 65536u64.wrapping_mul(v).wrapping_add(v1);
-            n += 16;
-        }
-        if bits == 64 {
-            v
-        } else {
-            let mask = (1u64 << bits) - 1;
-            v & mask
-        }
-    }
-
-    fn r_unif_index_rounding(&mut self, dn: u64) -> u64 {
-        if dn == 0 {
-            return 0;
-        }
-        let dv = (self.next_unif_r() * dn as f64).floor() as u64;
-        dv.min(dn - 1)
-    }
-
-    fn r_unif_index_rejection(&mut self, dn: u64) -> u64 {
-        if dn == 0 {
-            return 0;
-        }
-        let bits = (dn as f64).log2().ceil() as i32;
-        loop {
-            let dv = self.rbits(bits);
-            if dv < dn {
-                return dv;
-            }
-        }
-    }
-
-    fn r_unif_index_with_kind(&mut self, dn: u64, sample_kind: RSampleKind) -> u64 {
-        match sample_kind {
-            RSampleKind::Rounding => self.r_unif_index_rounding(dn),
-            RSampleKind::Rejection => self.r_unif_index_rejection(dn),
-        }
-    }
-
-    pub fn sample_int_no_replace(&mut self, n: usize, size: usize) -> Vec<usize> {
-        self.sample_int_no_replace_with_kind(n, size, RSampleKind::Rejection)
-    }
-
-    pub fn sample_int_no_replace_with_kind(
-        &mut self,
-        n: usize,
-        size: usize,
-        sample_kind: RSampleKind,
-    ) -> Vec<usize> {
-        assert!(
-            size <= n,
-            "sample_int_no_replace: size ({size}) must be <= n ({n})"
-        );
-        let mut pool: Vec<usize> = (1..=n).collect();
-        let mut out = Vec::with_capacity(size);
-
-        for i in 0..size {
-            let dn = n - i;
-            let j = self.r_unif_index_with_kind(dn as u64, sample_kind) as usize;
-            out.push(pool[j]);
-            pool[j] = pool[dn - 1];
-        }
-
-        out
     }
 }
 
@@ -444,14 +333,9 @@ pub fn combination(a: usize, b: usize, k: usize, rng: &mut Mt19937Compat) -> Vec
     v
 }
 
-pub fn sample_int_one(n: usize, rng: &mut Mt19937Compat) -> usize {
-    // Integer draw in [1, n].
-    uid_wrapper(1, n, rng)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{RLecuyerCmrgSeedCompat, RMt19937SeedCompat, RSampleKind};
+    use super::{RLecuyerCmrgSeedCompat, RMt19937SeedCompat, RSampleKind, RUniform};
 
     #[test]
     fn r_seed_sequence_matches_sample_int_onee9_reference() {
@@ -464,8 +348,8 @@ mod tests {
         ];
         for (seed, expected1, expected2) in cases {
             let mut r = RMt19937SeedCompat::from_r_set_seed(seed);
-            let got1 = r.sample_int_one(1_000_000_000);
-            let got2 = r.sample_int_one(1_000_000_000);
+            let got1 = r.sample_int_one_with_kind(1_000_000_000, RSampleKind::Rejection);
+            let got2 = r.sample_int_one_with_kind(1_000_000_000, RSampleKind::Rejection);
             assert_eq!(got1, expected1, "seed={seed}, first draw mismatch");
             assert_eq!(got2, expected2, "seed={seed}, second draw mismatch");
         }
@@ -478,10 +362,10 @@ mod tests {
         // 2) indxs <- sample(1:2) consumes shuffle RNG draws
         // 3) multilevel seed <- sample.int(1e9, 1) = 608797924
         let mut r = RMt19937SeedCompat::from_r_set_seed(42);
-        let simple_seed = r.sample_int_one(1_000_000_000);
+        let simple_seed = r.sample_int_one_with_kind(1_000_000_000, RSampleKind::Rejection);
         assert_eq!(simple_seed, 707_850_213usize);
-        r.consume_sample_shuffle(2);
-        let multilevel_seed = r.sample_int_one(1_000_000_000);
+        r.consume_sample_shuffle_with_kind(2, RSampleKind::Rejection);
+        let multilevel_seed = r.sample_int_one_with_kind(1_000_000_000, RSampleKind::Rejection);
         assert_eq!(multilevel_seed, 608_797_924usize);
     }
 
@@ -514,7 +398,7 @@ mod tests {
         // Reference generated in R:
         // set.seed(707850213); sample.int(500, 14)
         let mut r = RMt19937SeedCompat::from_r_set_seed(707_850_213u32);
-        let got = r.sample_int_no_replace(500, 14);
+        let got = r.sample_int_no_replace_with_kind(500, 14, RSampleKind::Rejection);
         let expected = vec![
             427usize, 52, 329, 411, 196, 105, 4, 358, 27, 442, 164, 400, 429, 206,
         ];
@@ -526,8 +410,8 @@ mod tests {
         // Reference generated in R:
         // set.seed(707850213); sample.int(20, 5); sample.int(20, 5)
         let mut r = RMt19937SeedCompat::from_r_set_seed(707_850_213u32);
-        let got1 = r.sample_int_no_replace(20, 5);
-        let got2 = r.sample_int_no_replace(20, 5);
+        let got1 = r.sample_int_no_replace_with_kind(20, 5, RSampleKind::Rejection);
+        let got2 = r.sample_int_no_replace_with_kind(20, 5, RSampleKind::Rejection);
         assert_eq!(got1, vec![11usize, 9, 4, 19, 18]);
         assert_eq!(got2, vec![6usize, 4, 16, 13, 14]);
     }
@@ -537,7 +421,7 @@ mod tests {
         // Reference generated in R:
         // RNGkind("L'Ecuyer-CMRG"); set.seed(707850213); sample.int(500, 14)
         let mut r = RLecuyerCmrgSeedCompat::from_r_set_seed(707_850_213u32);
-        let got = r.sample_int_no_replace(500, 14);
+        let got = r.sample_int_no_replace_with_kind(500, 14, RSampleKind::Rejection);
         let expected = vec![
             440usize, 272, 418, 57, 391, 245, 150, 93, 488, 293, 232, 163, 212, 378,
         ];
