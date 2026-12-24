@@ -24,49 +24,12 @@ pub struct Score {
 }
 
 impl Score {
-    pub fn numerator(self) -> i128 {
-        self.coef_ns as i128 * self.diff as i128 - self.coef_const as i128 * self.ns as i128
-    }
-
     pub fn compare_raw(self, other: Self) -> i128 {
-        // Try the common small-value case in i64, then fall back to the exact
-        // i128 formula used for large or adversarial values.
-        let s_ns = self.ns;
-        let s_cns = self.coef_ns;
-        let s_diff = self.diff;
-        let s_cc = self.coef_const;
-        let o_ns = other.ns;
-        let o_cns = other.coef_ns;
-        let o_cc = other.coef_const;
-
-        let fast = (|| {
-            let delta_cc = o_cc.checked_sub(s_cc)?;
-            let t1 = s_cns.checked_mul(s_diff)?;
-            let t2 = s_ns.checked_mul(delta_cc)?;
-            let p1 = t1.checked_add(t2)?;
-            let q1 = s_ns.checked_mul(s_diff)?;
-            let t3 = p1.checked_mul(o_ns)?;
-            let t4 = o_cns.checked_mul(q1)?;
-            t3.checked_sub(t4)
-        })();
-
-        if let Some(res) = fast {
-            return res as i128;
-        }
-
-        // Slow path: i128 arithmetic for large inputs
-        let s_ns = s_ns as i128;
-        let s_cns = s_cns as i128;
-        let s_diff = s_diff as i128;
-        let s_cc = s_cc as i128;
-        let o_ns = o_ns as i128;
-        let o_cns = o_cns as i128;
-        let o_cc = o_cc as i128;
-        let p1 = s_cns * s_diff + s_ns * (o_cc - s_cc);
+        let (s_ns, s_diff) = (self.ns as i128, self.diff as i128);
+        let gaps = other.coef_const as i128 - self.coef_const as i128;
+        let p1 = self.coef_ns as i128 * s_diff + s_ns * gaps;
         let q1 = s_ns * s_diff;
-        let p2 = o_cns;
-        let q2 = o_ns;
-        p1 * q2 - p2 * q1
+        p1 * other.ns as i128 - other.coef_ns as i128 * q1
     }
 
     pub fn lt_cpp(self, other: Self) -> bool {
@@ -75,23 +38,6 @@ impl Score {
 
     pub fn max_ns() -> i64 {
         1_i64 << 30
-    }
-
-    pub fn abs(self) -> Self {
-        if self >= -self { self } else { -self }
-    }
-}
-
-impl std::ops::Neg for Score {
-    type Output = Self;
-
-    fn neg(self) -> Self::Output {
-        Self {
-            ns: self.ns,
-            coef_ns: -self.coef_ns,
-            diff: self.diff,
-            coef_const: -self.coef_const,
-        }
     }
 }
 
@@ -135,71 +81,45 @@ impl Gsea {
     }
 
     pub fn cmp_cpp(self, other: Self) -> std::cmp::Ordering {
-        if self.lt_cpp(other) {
-            std::cmp::Ordering::Less
-        } else if other.lt_cpp(self) {
-            std::cmp::Ordering::Greater
-        } else {
-            std::cmp::Ordering::Equal
-        }
+        self.score
+            .cmp(&other.score)
+            .then(self.hash.cmp(&other.hash))
     }
 }
 
-pub fn calc_es(ranks: &[i64], p: &[u32], ns_opt: Option<i64>) -> Score {
-    let n = ranks.len() as i64;
-    let k = p.len() as i64;
-    let ns = ns_opt.unwrap_or_else(|| p.iter().map(|&pos| ranks[pos as usize]).sum());
-
-    let mut res = Score {
+/// Score the peak above zero of a sample, and tell whether its enrichment
+/// score, the largest deviation in either direction, is non-negative.
+fn score_sample(ranks: &[i64], sample: &[u32]) -> (Score, bool) {
+    let diff = (ranks.len() - sample.len()) as i64;
+    let ns: i64 = sample.iter().map(|&pos| ranks[pos as usize]).sum();
+    let mut peak = Score {
         ns,
         coef_ns: 0,
-        diff: n - k,
+        diff,
         coef_const: 0,
     };
-    let mut cur = res;
-    let mut last = -1_i64;
-
-    for &pos_u in p {
-        let pos = pos_u as i64;
-        cur.coef_const += pos - last - 1;
-        if res.abs() < cur.abs() {
-            res = cur;
+    // Every prefix shares `ns` and `diff`, so its integer numerator
+    // `coef_ns * diff - ns * coef_const` orders the scores exactly.
+    let mut highest = 0_i64;
+    let mut deviation = 0_i64;
+    let mut coef_ns = 0_i64;
+    for (i, &pos) in sample.iter().enumerate() {
+        let misses = i64::from(pos) - i as i64;
+        let before = coef_ns * diff - ns * misses;
+        coef_ns += ranks[pos as usize];
+        let running = coef_ns * diff - ns * misses;
+        for value in [before, running] {
+            if value.abs() > deviation.abs() {
+                deviation = value;
+            }
         }
-        cur.coef_ns += ranks[pos_u as usize];
-        if res.abs() < cur.abs() {
-            res = cur;
+        if running > highest {
+            highest = running;
+            peak.coef_ns = coef_ns;
+            peak.coef_const = misses;
         }
-        last = pos;
     }
-
-    res
-}
-
-pub fn calc_positive_es(ranks: &[i64], p: &[u32], ns_opt: Option<i64>) -> Score {
-    let n = ranks.len() as i64;
-    let k = p.len() as i64;
-    let ns = ns_opt.unwrap_or_else(|| p.iter().map(|&pos| ranks[pos as usize]).sum());
-
-    let mut res = Score {
-        ns,
-        coef_ns: 0,
-        diff: n - k,
-        coef_const: 0,
-    };
-    let mut cur = res;
-    let mut last = -1_i64;
-
-    for &pos_u in p {
-        let pos = pos_u as i64;
-        cur.coef_ns += ranks[pos_u as usize];
-        cur.coef_const += pos - last - 1;
-        if cur > res {
-            res = cur;
-        }
-        last = pos;
-    }
-
-    res
+    (peak, deviation >= 0)
 }
 
 /// The test `score > bound` (or `>=`) for scores that share `ns` and `diff`.
@@ -411,21 +331,10 @@ impl EsRulerCompat {
 
     fn resample_genesets(&mut self, rng: &mut Mt19937Compat) {
         let mut stats: Vec<(Gsea, bool, usize)> = Vec::with_capacity(self.sample_size);
-        for sample_id in 0..self.sample_size {
-            let sample_es_pos =
-                calc_positive_es(&self.ranks, &self.current_samples[sample_id], None);
-            let sample_hash = self.calc_hash(&self.current_samples[sample_id]);
-            // Match fgsea C++ exactly: positivity flag comes from calcES().getNumerator() >= 0.
-            let sample_es = calc_es(&self.ranks, &self.current_samples[sample_id], None);
-            let sample_is_positive = sample_es.numerator() >= 0;
-            stats.push((
-                Gsea {
-                    score: sample_es_pos,
-                    hash: sample_hash,
-                },
-                sample_is_positive,
-                sample_id,
-            ));
+        for (sample_id, sample) in self.current_samples.iter().enumerate() {
+            let (score, is_positive) = score_sample(&self.ranks, sample);
+            let hash = self.calc_hash(sample);
+            stats.push((Gsea { score, hash }, is_positive, sample_id));
         }
         stats.sort_by(|a, b| {
             a.0.cmp_cpp(b.0)
@@ -454,30 +363,24 @@ impl EsRulerCompat {
             return;
         }
 
-        let mut level = Level {
-            low_scores: Vec::new(),
-            high_scores: Vec::new(),
+        let scores = |stats: &[(Gsea, bool, usize)]| stats.iter().map(|s| (s.0, s.1)).collect();
+        self.levels.push(Level {
+            low_scores: scores(&stats[..start_from]),
+            high_scores: scores(&stats[start_from..]),
             bound: stats[start_from - 1].0,
-        };
+        });
 
-        for s in stats.iter().take(start_from) {
-            level.low_scores.push((s.0, s.1));
+        // Replace the low samples by copies of random high ones.
+        let mut old = std::mem::take(&mut self.current_samples);
+        for low in 0..start_from {
+            let high = uid_wrapper(0, self.sample_size - start_from - 1, rng) + start_from;
+            let mut copy = std::mem::take(&mut old[stats[low].2]);
+            copy.clone_from(&old[stats[high].2]);
+            self.current_samples.push(copy);
         }
-        for s in stats.iter().skip(start_from) {
-            level.high_scores.push((s.0, s.1));
+        for s in &stats[start_from..] {
+            self.current_samples.push(std::mem::take(&mut old[s.2]));
         }
-        self.levels.push(level);
-
-        let mut new_sets: Vec<Vec<u32>> = Vec::with_capacity(self.sample_size);
-        for _ in 0..start_from {
-            let ind = uid_wrapper(0, self.sample_size - start_from - 1, rng) + start_from;
-            new_sets.push(self.current_samples[stats[ind].2].clone());
-        }
-        for s in stats.iter().skip(start_from) {
-            new_sets.push(self.current_samples[s.2].clone());
-        }
-
-        self.current_samples = new_sets;
     }
 
     pub fn extend(&mut self, es_double: f64, seed: u64, eps: f64) {
@@ -888,20 +791,5 @@ mod compare_raw_tests {
 
         assert_eq!(compare_raw_i64_reference(a, b), None);
         assert_eq!(a.compare_raw(b), compare_raw_reference(a, b));
-    }
-
-    #[test]
-    fn numerator_uses_i128_for_large_values() {
-        let score = Score {
-            ns: 1_000_000_001,
-            coef_ns: 999_999_999,
-            diff: 1_000_000_000,
-            coef_const: 1,
-        };
-
-        assert_eq!(
-            score.numerator(),
-            999_999_999_i128 * 1_000_000_000_i128 - 1_000_000_001_i128
-        );
     }
 }
