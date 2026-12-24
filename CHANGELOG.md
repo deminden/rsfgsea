@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (planned as 0.5.0)
+## 0.5.0
 
 ### Changed
 
@@ -8,7 +8,7 @@
   [timings](./docs/reproducibility.md#speed-since-040).
 - Library calls take an options struct:
 
-  | 0.4.0 | Now |
+  | 0.4.0 | 0.5.0 |
   | --- | --- |
   | `fgsea`, `fgsea_with_sample_size`, `fgsea_with_sample_size_and_kind` | `run_fgsea` |
   | `fgsea_multilevel_with_sample_size`, `..._and_kind` | `run_fgsea` |
@@ -38,6 +38,8 @@
 
 - In Python, genes with tied scores keep the order of the `ranks` dict. Before, their order was random
   in each process, so seeded runs could differ.
+- The macOS x86_64 download on GitHub is built for Intel. The release workflow built it on an Apple
+  silicon runner without setting the target.
 
 ## 0.4.0
 

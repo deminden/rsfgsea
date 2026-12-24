@@ -135,7 +135,6 @@ For each release:
 1. bump crate and Python package versions consistently
 2. rerun the full required checks
 3. verify README and docs commands still match the current API
-4. move the unreleased section of `CHANGELOG.md` under the new version, and update the notes in the
-   READMEs that name 0.5.0 as unreleased
+4. give `CHANGELOG.md` a section for the new version
 5. verify any changed mode semantics are reflected in `docs/algorithms.md`
 6. verify script descriptions and reproducibility notes still point to the right files

@@ -32,7 +32,7 @@ Library:
 
 ```toml
 [dependencies]
-rsfgsea = "0.4.0"
+rsfgsea = "0.5.0"
 ```
 
 CLI:
@@ -45,8 +45,8 @@ Building needs Rust 1.97.1 or newer.
 
 ## Minimal Rust Example
 
-The `FgseaOptions` interface below is new in 0.5.0, which is not released yet. Release
-0.4.0 on crates.io has the older functions with positional arguments. See the
+The `FgseaOptions` interface below is new in 0.5.0. The older functions with positional
+arguments still work but are deprecated. See the
 [changelog](https://github.com/deminden/rsfgsea/blob/main/CHANGELOG.md) for how they map.
 
 ```rust

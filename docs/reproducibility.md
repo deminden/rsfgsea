@@ -67,10 +67,10 @@ Unless a section says otherwise: benchmarked on **AMD Ryzen 9 7950X3D**, times a
 
 ### Speed Since 0.4.0
 
-The development version against release 0.4.0. Both write byte-identical result files. Each number is
+Version 0.5.0 against release 0.4.0. Both write byte-identical result files. Each number is
 the shortest wall time of the whole CLI run in seconds, start-up and file reading included.
 
-| Workload | Apple M5: 0.4.0 | Apple M5: now | Xeon Gold 6152: 0.4.0 | Xeon Gold 6152: now |
+| Workload | Apple M5: 0.4.0 | Apple M5: 0.5.0 | Xeon Gold 6152: 0.4.0 | Xeon Gold 6152: 0.5.0 |
 | :--- | ---: | ---: | ---: | ---: |
 | Multilevel, 1 worker | 2.81 | 0.97 | 7.29 | 3.56 |
 | Multilevel, 8 workers | 0.96 | 0.27 | 2.10 | 0.74 |
@@ -87,7 +87,7 @@ Protocol:
 - multilevel uses `nPermSimple=1000`; decor uses `300` with one worker and `1000` with eight, so its
   two rows do not show thread scaling
 - old and new binaries ran in alternation, three rounds on the Xeon
-- each version was built with its own pinned toolchain: Rust 1.97.1 for 0.4.0 and 1.101.0 now
+- each version was built with its own pinned toolchain: Rust 1.97.1 for 0.4.0 and 1.101.0 for 0.5.0
 - peak memory of the multilevel run rose from 16 to 20 MB with one worker and from 31 to 36 MB with
   eight
 
