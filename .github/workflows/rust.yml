@@ -27,3 +27,16 @@ jobs:
       run: cargo clippy --workspace --all-targets --all-features -- -D warnings
     - name: Run tests
       run: cargo test --workspace --all-features
+
+  msrv:
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Set up minimum supported Rust
+      uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+      with:
+        toolchain: 1.97.1
+    - name: Check on minimum supported Rust
+      run: cargo +1.97.1 check --workspace --all-features

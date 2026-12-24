@@ -6,12 +6,14 @@ on:
       - "crates/rsfgsea/**"
       - "r-pkg/rsfgseaR/**"
       - "scripts/sync_r_vendor.sh"
+      - "scripts/build_r_vendor_bundle.sh"
       - ".github/workflows/r-package.yml"
   pull_request:
     paths:
       - "crates/rsfgsea/**"
       - "r-pkg/rsfgseaR/**"
       - "scripts/sync_r_vendor.sh"
+      - "scripts/build_r_vendor_bundle.sh"
       - ".github/workflows/r-package.yml"
   workflow_dispatch:
 
@@ -58,6 +60,9 @@ jobs:
         run: |
           Rscript -e 'stopifnot(requireNamespace("testthat", quietly = TRUE)); packageVersion("testthat")'
 
+      - name: Build offline Cargo bundle
+        run: ./scripts/build_r_vendor_bundle.sh
+
       - name: Build source package
         run: |
           cd r-pkg
@@ -79,3 +84,10 @@ jobs:
             fi
             exit 1
           }
+
+      - name: Upload source package
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rsfgseaR-source
+          path: r-pkg/rsfgseaR_*.tar.gz
