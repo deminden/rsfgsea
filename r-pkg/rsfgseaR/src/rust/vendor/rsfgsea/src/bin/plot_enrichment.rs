@@ -1,5 +1,9 @@
+#[path = "common/mod.rs"]
+mod common;
+
 use anyhow::{Result, bail};
-use clap::{Parser, ValueEnum};
+use clap::Parser;
+use common::keyword;
 use rsfgsea::prelude::*;
 use std::path::PathBuf;
 
@@ -25,10 +29,10 @@ struct Args {
     #[arg(
         long = "scoreType",
         visible_alias = "score-type",
-        value_enum,
-        default_value_t = ScoreTypeArg::Std
+        value_parser = keyword::<ScoreType>(),
+        default_value_t = ScoreType::Std
     )]
-    score_type: ScoreTypeArg,
+    score_type: ScoreType,
 
     #[arg(
         long = "gseaParam",
@@ -51,23 +55,6 @@ struct Args {
 
     #[arg(long)]
     title: Option<String>,
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-enum ScoreTypeArg {
-    Std,
-    Pos,
-    Neg,
-}
-
-impl From<ScoreTypeArg> for ScoreType {
-    fn from(value: ScoreTypeArg) -> Self {
-        match value {
-            ScoreTypeArg::Std => ScoreType::Std,
-            ScoreTypeArg::Pos => ScoreType::Pos,
-            ScoreTypeArg::Neg => ScoreType::Neg,
-        }
-    }
 }
 
 fn main() -> Result<()> {
@@ -95,7 +82,7 @@ fn main() -> Result<()> {
         &ranks,
         &pathway,
         &args.output,
-        args.score_type.into(),
+        args.score_type,
         args.gsea_param,
         &EnrichmentPlotOptions {
             width_inches: args.width_inches,

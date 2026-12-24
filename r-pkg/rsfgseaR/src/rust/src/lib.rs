@@ -4,73 +4,7 @@ use extendr_api::prelude::*;
 use extendr_api::throw_r_error;
 use rayon::ThreadPoolBuilder;
 use rsfgsea::prelude::*;
-use std::str::FromStr;
-
-fn parse_score_type(score_type: &str) -> std::result::Result<ScoreType, String> {
-    match score_type.to_lowercase().as_str() {
-        "std" => Ok(ScoreType::Std),
-        "pos" => Ok(ScoreType::Pos),
-        "neg" => Ok(ScoreType::Neg),
-        other => Err(format!(
-            "Invalid scoreType '{other}'. Expected one of: std, pos, neg."
-        )),
-    }
-}
-
-fn parse_sample_kind(sample_kind: &str) -> std::result::Result<RSampleKind, String> {
-    match sample_kind.to_lowercase().as_str() {
-        "rejection" => Ok(RSampleKind::Rejection),
-        "rounding" => Ok(RSampleKind::Rounding),
-        other => Err(format!(
-            "Invalid sampleKind '{other}'. Expected one of: Rejection, Rounding."
-        )),
-    }
-}
-
-fn parse_method(method: &str) -> std::result::Result<EnrichmentMethod, String> {
-    match method.to_lowercase().as_str() {
-        "classic" => Ok(EnrichmentMethod::Classic),
-        "decor" => Ok(EnrichmentMethod::Decor),
-        other => Err(format!(
-            "Invalid method '{other}'. Expected one of: classic, decor."
-        )),
-    }
-}
-
-fn parse_decor_cache_mode(mode: &str) -> std::result::Result<DecorCacheMode, String> {
-    match mode.to_lowercase().as_str() {
-        "auto" => Ok(DecorCacheMode::Auto),
-        "reuse" => Ok(DecorCacheMode::Reuse),
-        "rebuild" => Ok(DecorCacheMode::Rebuild),
-        other => Err(format!(
-            "Invalid decor.cache.mode '{other}'. Expected one of: auto, reuse, rebuild."
-        )),
-    }
-}
-
-fn parse_decor_correlation(correlation: &str) -> std::result::Result<DecorCorrelation, String> {
-    match correlation.to_lowercase().as_str() {
-        "pearson" => Ok(DecorCorrelation::Pearson),
-        "spearman" => Ok(DecorCorrelation::Spearman),
-        other => Err(format!(
-            "Invalid decor.correlation '{other}'. Expected one of: pearson, spearman."
-        )),
-    }
-}
-
-fn parse_decor_redundancy(redundancy: &str) -> std::result::Result<DecorRedundancy, String> {
-    match redundancy.to_lowercase().as_str() {
-        "positive_mean" => Ok(DecorRedundancy::PositiveMean),
-        "abs_mean" => Ok(DecorRedundancy::AbsMean),
-        other => Err(format!(
-            "Invalid decor.redundancy '{other}'. Expected one of: positive_mean, abs_mean."
-        )),
-    }
-}
-
-fn parse_decor_weight_formula(formula: &str) -> std::result::Result<DecorWeightFormula, String> {
-    DecorWeightFormula::from_str(formula)
-}
+use std::path::{Path, PathBuf};
 
 fn normalize_seed(seed: Nullable<i32>) -> std::result::Result<Option<u64>, String> {
     match seed.into_option() {
@@ -94,62 +28,6 @@ where
     } else {
         Ok(f())
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-#[cfg(feature = "gpu")]
-fn run_gpu_path(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    n_perm: usize,
-    seed: Option<u64>,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
-    allow_multilevel: bool,
-    nproc: i32,
-) -> std::result::Result<Vec<EnrichmentResult>, String> {
-    run_with_optional_thread_pool(nproc, || {
-        run_gsea_gpu_with_config(
-            ranks,
-            pathways,
-            n_perm,
-            seed,
-            min_size,
-            max_size,
-            eps,
-            score_type,
-            gsea_param,
-            sample_size,
-            allow_multilevel,
-        )
-    })
-    .and_then(|res| res.map_err(|err| format!("GPU execution failed: {err}")))
-}
-
-#[allow(clippy::too_many_arguments)]
-#[cfg(not(feature = "gpu"))]
-fn run_gpu_path(
-    _ranks: &RankedList,
-    _pathways: &[Pathway],
-    _n_perm: usize,
-    _seed: Option<u64>,
-    _min_size: usize,
-    _max_size: usize,
-    _eps: f64,
-    _score_type: ScoreType,
-    _gsea_param: f64,
-    _sample_size: usize,
-    _allow_multilevel: bool,
-    _nproc: i32,
-) -> std::result::Result<Vec<EnrichmentResult>, String> {
-    Err(
-        "GPU support is not enabled in this rsfgseaR build. Reinstall with RSFGSEAR_ENABLE_GPU=1 to enable it."
-            .to_string(),
-    )
 }
 
 /// Return the backend crate version.
@@ -199,7 +77,7 @@ fn write_enrichment_plot(
             description: None,
             genes: pathway_genes.iter().map(|gene| gene.to_string()).collect(),
         };
-        let score_type = parse_score_type(score_type)?;
+        let score_type = Keyword::parse_as("scoreType", score_type)?;
 
         write_enrichment_plot_png(
             &ranks,
@@ -399,242 +277,58 @@ fn fgsea_rust_impl(
         );
     }
 
-    let genes: Vec<String> = genes.iter().map(|gene| gene.to_string()).collect();
-    let scores: Vec<f64> = stats.iter().map(|v| v.0).collect();
-    let ranks = RankedList::new(genes, scores);
-    let pathways =
-        read_gmt(gmt_path).map_err(|err| format!("Failed to read GMT file '{gmt_path}': {err}"))?;
-
-    let score_type = parse_score_type(score_type)?;
-    let sample_kind = parse_sample_kind(sample_kind)?;
-    let method = parse_method(method)?;
-    let seed = normalize_seed(seed)?;
-    let mode = parse_interface_mode(mode).map_err(|err| err.to_string())?;
-    let nperm = (nperm >= 0).then_some(nperm as usize);
-    let min_size = if min_size > 0 {
-        min_size as usize
-    } else if mode == InterfaceMode::Blitz {
-        5
-    } else {
-        1
-    };
-    if mode == InterfaceMode::Blitz {
-        if gpu {
-            return Err("gpu is not supported with mode = 'blitz'.".to_string());
-        }
-        if method != EnrichmentMethod::Classic {
-            return Err("mode = 'blitz' supports only method = 'classic'.".to_string());
-        }
-        if nperm.is_some() {
-            return Err("nperm is not supported with mode = 'blitz'.".to_string());
-        }
-        if score_type != ScoreType::Std {
-            return Err("mode = 'blitz' supports only scoreType = 'std'.".to_string());
-        }
-        if (gsea_param - 1.0).abs() > f64::EPSILON {
-            return Err("mode = 'blitz' supports only gseaParam = 1.".to_string());
-        }
-    }
-    if decor_alpha < 0.0 || !decor_alpha.is_finite() {
-        return Err("decor.alpha must be a finite numeric value >= 0.".to_string());
-    }
-    if decor_gamma < 0.0 || !decor_gamma.is_finite() {
-        return Err("decor.gamma must be a finite numeric value >= 0.".to_string());
-    }
-    if !(0.0..1.0).contains(&decor_threshold) || !decor_threshold.is_finite() {
-        return Err("decor.threshold must be a finite numeric value >= 0 and < 1.".to_string());
-    }
-    if !(0.0..1.0).contains(&decor_penalty_floor) || !decor_penalty_floor.is_finite() {
-        return Err("decor.penalty.floor must be a finite numeric value >= 0 and < 1.".to_string());
-    }
-    if decor_scale_epsilon <= 0.0 || !decor_scale_epsilon.is_finite() {
-        return Err("decor.scale.epsilon must be a finite numeric value > 0.".to_string());
-    }
-    if method == EnrichmentMethod::Decor {
-        if gpu {
-            return Err(
-                "decor supports CPU execution only; gpu is not supported with method = 'decor'."
-                    .to_string(),
-            );
-        }
-        if mode == InterfaceMode::Multilevel && nperm.is_some() {
-            return Err("nperm is only valid with mode = 'fgsea' or mode = 'simple'.".to_string());
-        }
-        let cache_path = decor_cache
-            .into_option()
-            .ok_or_else(|| "method = 'decor' requires decor.cache.".to_string())?;
-        let options = DecorOptions {
+    let request = GseaRequest {
+        mode: Keyword::parse_as("mode", mode)?,
+        method: Keyword::parse_as("method", method)?,
+        gpu,
+        nproc: nproc as usize,
+        n_perm_simple: n_perm_simple as usize,
+        nperm: (nperm > 0).then_some(nperm as usize),
+        seed: normalize_seed(seed)?,
+        min_size: (min_size > 0).then_some(min_size as usize),
+        max_size: (max_size > 0).then_some(max_size as usize),
+        eps,
+        score_type: Keyword::parse_as("scoreType", score_type)?,
+        gsea_param,
+        sample_size: sample_size as usize,
+        sample_kind: Keyword::parse_as("sampleKind", sample_kind)?,
+        decor: DecorOptions {
             alpha: decor_alpha,
-            cache_path: Some(std::path::PathBuf::from(cache_path)),
-            expression_path: decor_expression.into_option().map(std::path::PathBuf::from),
-            cache_mode: parse_decor_cache_mode(decor_cache_mode)?,
-            correlation: parse_decor_correlation(decor_correlation)?,
-            redundancy: parse_decor_redundancy(decor_redundancy)?,
-            weight_formula: parse_decor_weight_formula(decor_weight_formula)?,
+            cache_path: decor_cache.into_option().map(PathBuf::from),
+            expression_path: decor_expression.into_option().map(PathBuf::from),
+            cache_mode: Keyword::parse_as("decor.cache.mode", decor_cache_mode)?,
+            correlation: Keyword::parse_as("decor.correlation", decor_correlation)?,
+            redundancy: Keyword::parse_as("decor.redundancy", decor_redundancy)?,
+            weight_formula: decor_weight_formula.parse()?,
             gamma: decor_gamma,
             threshold_tau: decor_threshold,
             penalty_floor: decor_penalty_floor,
             scale_epsilon: decor_scale_epsilon,
             ..DecorOptions::default()
-        };
-        let (cache, _) = ensure_decor_cache_for_paths(
-            &pathways.pathways,
-            std::path::Path::new(gmt_path),
-            &options,
-            true,
-        )
-        .map_err(|err| err.to_string())?;
-        let max_size = if max_size > 0 {
-            max_size as usize
-        } else {
-            ranks.len().saturating_sub(1)
-        };
-        let decor_multilevel =
-            mode == InterfaceMode::Multilevel || (mode == InterfaceMode::Fgsea && nperm.is_none());
-        let results = run_with_optional_thread_pool(nproc, || {
-            if decor_multilevel {
-                fgsea_decor_multilevel_with_options(
-                    &ranks,
-                    &pathways.pathways,
-                    &cache,
-                    &options,
-                    n_perm_simple as usize,
-                    seed,
-                    min_size,
-                    max_size,
-                    eps,
-                    score_type,
-                    gsea_param,
-                    sample_size as usize,
-                )
-            } else {
-                fgsea_decor_simple_with_options(
-                    &ranks,
-                    &pathways.pathways,
-                    &cache,
-                    &options,
-                    nperm.unwrap_or(n_perm_simple as usize),
-                    seed,
-                    min_size,
-                    max_size,
-                    eps,
-                    score_type,
-                    gsea_param,
-                    sample_size as usize,
-                )
-            }
-        })?
-        .map_err(|err| err.to_string())?;
-
-        return results_to_robj(results);
-    }
-    let exec_mode = resolve_execution_plan(mode, gpu, nperm, n_perm_simple as usize)
-        .map_err(|e| e.to_string())?;
-    let max_size = if max_size > 0 {
-        max_size as usize
-    } else if mode == InterfaceMode::Blitz {
-        4000
-    } else {
-        ranks.len().saturating_sub(1)
+        },
+        decor_tail: None,
+        blitz: BlitzOptions {
+            anchors: blitz_anchors as usize,
+            symmetric: blitz_symmetric,
+            center: blitz_center,
+            accuracy: blitz_accuracy as usize,
+            deep_accuracy: blitz_deep_accuracy as usize,
+            signature_cache: blitz_signature_cache,
+            ..BlitzOptions::default()
+        },
     };
+    request.validate(Frontend::R)?;
 
-    if gpu && mode != InterfaceMode::Fgsea {
-        return Err("gpu currently supports only mode = 'fgsea'.".to_string());
-    }
-
-    let results = match exec_mode {
-        ExecutionPlan::Gpu {
-            n_perm,
-            allow_multilevel,
-            ..
-        } => run_gpu_path(
-            &ranks,
-            &pathways.pathways,
-            n_perm,
-            seed,
-            min_size as usize,
-            max_size,
-            eps,
-            score_type,
-            gsea_param,
-            sample_size as usize,
-            allow_multilevel,
-            nproc,
-        )?,
-        _ => run_with_optional_thread_pool(
-            nproc,
-            || -> std::result::Result<Vec<EnrichmentResult>, String> {
-                match exec_mode {
-                    ExecutionPlan::Cpu(InterfaceMode::Fgsea) => {
-                        Ok(fgsea_with_sample_size_and_kind(
-                            &ranks,
-                            &pathways.pathways,
-                            nperm,
-                            n_perm_simple as usize,
-                            seed,
-                            min_size,
-                            max_size,
-                            eps,
-                            score_type,
-                            gsea_param,
-                            sample_size as usize,
-                            sample_kind,
-                        ))
-                    }
-                    ExecutionPlan::Cpu(InterfaceMode::Simple) => {
-                        Ok(fgsea_simple_with_sample_size_and_kind(
-                            &ranks,
-                            &pathways.pathways,
-                            nperm.unwrap_or(n_perm_simple as usize),
-                            seed,
-                            min_size,
-                            max_size,
-                            eps,
-                            score_type,
-                            gsea_param,
-                            sample_size as usize,
-                            sample_kind,
-                        ))
-                    }
-                    ExecutionPlan::Cpu(InterfaceMode::Multilevel) => {
-                        Ok(fgsea_multilevel_with_sample_size_and_kind(
-                            &ranks,
-                            &pathways.pathways,
-                            n_perm_simple as usize,
-                            seed,
-                            min_size,
-                            max_size,
-                            eps,
-                            score_type,
-                            gsea_param,
-                            sample_size as usize,
-                            sample_kind,
-                        ))
-                    }
-                    ExecutionPlan::Cpu(InterfaceMode::Blitz) => fgsea_blitz_with_options(
-                        &ranks,
-                        &pathways.pathways,
-                        &BlitzOptions {
-                            permutations: n_perm_simple as usize,
-                            anchors: blitz_anchors as usize,
-                            min_size,
-                            max_size,
-                            processes: if nproc > 0 { nproc as usize } else { 4 },
-                            symmetric: blitz_symmetric,
-                            seed: seed.unwrap_or(0),
-                            center: blitz_center,
-                            accuracy: blitz_accuracy as usize,
-                            deep_accuracy: blitz_deep_accuracy as usize,
-                            signature_cache: blitz_signature_cache,
-                        },
-                    )
-                    .map_err(|err| err.to_string()),
-                    ExecutionPlan::Gpu { .. } => unreachable!(),
-                }
-            },
-        )??,
-    };
-
+    let genes: Vec<String> = genes.iter().map(|gene| gene.to_string()).collect();
+    let scores: Vec<f64> = stats.iter().map(|v| v.0).collect();
+    let ranks = RankedList::new(genes, scores);
+    let pathways = read_gmt(gmt_path)
+        .map_err(|err| format!("Failed to read GMT file '{gmt_path}': {err}"))?
+        .pathways;
+    let results = run_with_optional_thread_pool(nproc, || {
+        request.run_from_gmt(&ranks, &pathways, Path::new(gmt_path))
+    })?
+    .map_err(|err| err.to_string())?;
     results_to_robj(results)
 }
 

@@ -1,4 +1,4 @@
-use crate::algo::{IntoSeed, resolve_rng_seed};
+use crate::algo::resolve_rng_seed;
 use crate::algo_support::{
     apply_bh_adjustment, build_gene_index, compute_nes, leading_edge, mode_fraction_count,
     multilevel_error, selected_tail_count, should_refine_multilevel, simple_log2err,
@@ -9,6 +9,8 @@ use crate::core::{
     EnrichmentResult, Pathway, RankedList, ScoreType,
 };
 use crate::esruler_compat::beta_mean_log;
+use crate::keyword::Keyword;
+use crate::options::FgseaOptions;
 use crate::rng_compat::{
     Mt19937Compat, RLecuyerCmrgSeedCompat, RSampleKind, combination, uid_wrapper,
 };
@@ -23,6 +25,8 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+
+pub use crate::legacy::decor::*;
 
 const CACHE_FORMAT: &str = "rsfgsea-decor-cache";
 const CACHE_VERSION: &str = "1";
@@ -108,50 +112,6 @@ pub struct DecorCacheCompatibility {
 impl DecorCacheCompatibility {
     pub fn is_compatible(&self) -> bool {
         self.reasons.is_empty()
-    }
-}
-
-impl fmt::Display for DecorCorrelation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            DecorCorrelation::Pearson => write!(f, "pearson"),
-            DecorCorrelation::Spearman => write!(f, "spearman"),
-        }
-    }
-}
-
-impl fmt::Display for DecorRedundancy {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            DecorRedundancy::PositiveMean => write!(f, "positive_mean"),
-            DecorRedundancy::AbsMean => write!(f, "abs_mean"),
-        }
-    }
-}
-
-impl fmt::Display for DecorCacheMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            DecorCacheMode::Auto => write!(f, "auto"),
-            DecorCacheMode::Reuse => write!(f, "reuse"),
-            DecorCacheMode::Rebuild => write!(f, "rebuild"),
-        }
-    }
-}
-
-fn parse_correlation(value: &str) -> Result<DecorCorrelation> {
-    match value {
-        "pearson" => Ok(DecorCorrelation::Pearson),
-        "spearman" => Ok(DecorCorrelation::Spearman),
-        other => bail!("unsupported decor correlation in cache metadata: {other}"),
-    }
-}
-
-fn parse_redundancy(value: &str) -> Result<DecorRedundancy> {
-    match value {
-        "positive_mean" => Ok(DecorRedundancy::PositiveMean),
-        "abs_mean" => Ok(DecorRedundancy::AbsMean),
-        other => bail!("unsupported decor redundancy in cache metadata: {other}"),
     }
 }
 
@@ -1541,6 +1501,12 @@ fn required_meta<'a>(map: &'a BTreeMap<String, String>, key: &str) -> Result<&'a
         .with_context(|| format!("decor cache is missing metadata key: {key}"))
 }
 
+fn parse_meta<T: Keyword>(map: &BTreeMap<String, String>, key: &str) -> Result<T> {
+    let value = required_meta(map, key)?;
+    T::from_name(value)
+        .with_context(|| format!("unsupported decor {key} in cache metadata: {value}"))
+}
+
 fn parse_cache_metadata(map: &BTreeMap<String, String>) -> Result<DecorCacheMetadata> {
     Ok(DecorCacheMetadata {
         format: required_meta(map, "rsfgsea_decor_cache_format")?.to_string(),
@@ -1548,8 +1514,8 @@ fn parse_cache_metadata(map: &BTreeMap<String, String>) -> Result<DecorCacheMeta
         created_by: required_meta(map, "created_by")?.to_string(),
         gmt_sha256: required_meta(map, "gmt_sha256")?.to_string(),
         expression_sha256: required_meta(map, "expression_sha256")?.to_string(),
-        correlation: parse_correlation(required_meta(map, "correlation")?)?,
-        redundancy: parse_redundancy(required_meta(map, "redundancy")?)?,
+        correlation: parse_meta(map, "correlation")?,
+        redundancy: parse_meta(map, "redundancy")?,
         expression_gene_axis: required_meta(map, "expression_gene_axis")?.to_string(),
         expression_has_header: required_meta(map, "expression_has_header")?.parse()?,
         gene_id_mode: required_meta(map, "gene_id_mode")?.to_string(),
@@ -1628,204 +1594,34 @@ fn write_cache_contents<W: Write>(writer: &mut W, cache: &DecorCache) -> Result<
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea_decor_simple_with_sample_size<S: IntoSeed>(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    cache: &DecorCache,
-    alpha: f64,
-    n_perm: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    _sample_size: usize,
-) -> Result<Vec<EnrichmentResult>> {
-    let options = DecorOptions {
-        alpha,
-        ..DecorOptions::default()
-    };
-    fgsea_decor_simple_with_options(
-        ranks,
-        pathways,
-        cache,
-        &options,
-        n_perm,
-        seed,
-        min_size,
-        max_size,
-        eps,
-        score_type,
-        gsea_param,
-        _sample_size,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea_decor_simple_with_options<S: IntoSeed>(
+/// Run redundancy-weighted (decor) GSEA against a prepared cache.
+///
+/// `tail_reliability` reruns fragile extreme tails with more samples and seeds.
+/// It only applies to multilevel runs.
+pub fn run_decor(
     ranks: &RankedList,
     pathways: &[Pathway],
     cache: &DecorCache,
     options: &DecorOptions,
-    n_perm: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    _sample_size: usize,
-) -> Result<Vec<EnrichmentResult>> {
-    let seed = resolve_rng_seed(seed.into_seed());
-    run_decor_internal(
-        ranks,
-        pathways,
-        cache,
-        options,
-        n_perm,
-        seed,
-        min_size,
-        max_size,
-        eps,
-        score_type,
-        gsea_param,
-        false,
-        _sample_size,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea_decor_multilevel_with_sample_size<S: IntoSeed>(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    cache: &DecorCache,
-    alpha: f64,
-    n_perm_simple: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
-) -> Result<Vec<EnrichmentResult>> {
-    let options = DecorOptions {
-        alpha,
-        ..DecorOptions::default()
-    };
-    fgsea_decor_multilevel_with_options(
-        ranks,
-        pathways,
-        cache,
-        &options,
-        n_perm_simple,
-        seed,
-        min_size,
-        max_size,
-        eps,
-        score_type,
-        gsea_param,
-        sample_size,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea_decor_multilevel_with_options<S: IntoSeed>(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    cache: &DecorCache,
-    options: &DecorOptions,
-    n_perm_simple: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
-) -> Result<Vec<EnrichmentResult>> {
-    let seed = resolve_rng_seed(seed.into_seed());
-    run_decor_internal(
-        ranks,
-        pathways,
-        cache,
-        options,
-        n_perm_simple,
-        seed,
-        min_size,
-        max_size,
-        eps,
-        score_type,
-        gsea_param,
-        true,
-        sample_size,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea_decor_multilevel_adaptive_with_options<S: IntoSeed>(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    cache: &DecorCache,
-    options: &DecorOptions,
-    n_perm_simple: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
-    tail_reliability: DecorTailReliabilityOptions,
-) -> Result<Vec<EnrichmentResult>> {
-    let seed = resolve_rng_seed(seed.into_seed());
-    run_decor_internal(
-        ranks,
-        pathways,
-        cache,
-        options,
-        n_perm_simple,
-        seed,
-        min_size,
-        max_size,
-        eps,
-        score_type,
-        gsea_param,
-        true,
-        sample_size,
-        Some(tail_reliability),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_decor_internal(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    cache: &DecorCache,
-    options: &DecorOptions,
-    n_perm: usize,
-    seed: u64,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    allow_multilevel: bool,
-    sample_size: usize,
+    run: &FgseaOptions,
     tail_reliability: Option<DecorTailReliabilityOptions>,
 ) -> Result<Vec<EnrichmentResult>> {
+    let FgseaOptions {
+        n_perm,
+        multilevel: allow_multilevel,
+        score_type,
+        gsea_param,
+        ..
+    } = *run;
+    let seed = resolve_rng_seed(run.seed);
     let formula_context = DecorFormulaContext::from_cache(cache, options)?;
     let gene_to_idx = build_gene_index(ranks);
     let n_total = ranks.len();
     warn_prepare_stats(ranks, score_type);
-    let min_size = min_size.max(1);
-    let max_size = max_size.min(n_total.saturating_sub(1));
-    let eps = eps.clamp(0.0, 1.0);
-    let sample_size = sample_size.max(3);
+    let min_size = run.min_size.max(1);
+    let max_size = run.max_size.min(n_total.saturating_sub(1));
+    let eps = run.eps.clamp(0.0, 1.0);
+    let sample_size = run.sample_size.max(3);
     let (_abs_weights, scaled_scores, _ns_total) = ranks.prepare(gsea_param);
     let simple_stats: Vec<f64> = scaled_scores.iter().map(|&v| v as f64).collect();
     let simple_stats_abs: Vec<f64> = simple_stats.iter().map(|v| v.abs()).collect();

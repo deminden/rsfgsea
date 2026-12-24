@@ -8,13 +8,14 @@ use crate::fastgsea_compat::{
     calc_gsea_stat_cumulative_batch_f64, calc_gsea_stat_cumulative_batch_f64_parallel,
     calc_gsea_stat_cumulative_batch_f64_thread_invariant_parallel,
 };
-#[cfg(feature = "gpu")]
-use crate::gpu_algo::run_gsea_gpu_with_config_impl;
-use crate::multilevel::run_multilevel_gsea_group_impl;
+use crate::multilevel::{MultilevelTail, run_multilevel_group};
+use crate::options::FgseaOptions;
 use crate::rng_compat::{RLecuyerCmrgSeedCompat, RMt19937SeedCompat, RSampleKind};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::time::Instant;
+
+pub use crate::legacy::fgsea::*;
 
 pub fn resolve_rng_seed(seed: Option<u64>) -> u64 {
     seed.unwrap_or_else(rand::random)
@@ -168,244 +169,21 @@ fn fast_nonexact_simple_enabled() -> bool {
     std::env::var_os("RSFGSEA_FAST_NONEXACT_SIMPLE").is_some()
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea_multilevel_with_sample_size<S: IntoSeed>(
+/// Run fgsea-compatible preranked GSEA on the CPU.
+pub fn run_fgsea(
     ranks: &RankedList,
     pathways: &[Pathway],
-    n_perm: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
+    options: &FgseaOptions,
 ) -> Vec<EnrichmentResult> {
-    fgsea_multilevel_with_sample_size_and_kind(
-        ranks,
-        pathways,
+    let FgseaOptions {
         n_perm,
-        seed,
-        min_size,
-        max_size,
-        eps,
+        multilevel: allow_multilevel,
         score_type,
         gsea_param,
-        sample_size,
-        RSampleKind::Rejection,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea_multilevel_with_sample_size_and_kind<S: IntoSeed>(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    n_perm: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
-    sample_kind: RSampleKind,
-) -> Vec<EnrichmentResult> {
-    let seed = resolve_rng_seed(seed.into_seed());
-    run_gsea_internal(
-        ranks,
-        pathways,
-        n_perm,
-        seed,
-        min_size,
-        max_size,
-        eps,
-        score_type,
-        gsea_param,
-        true,
-        sample_size,
         sample_kind,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea_simple_with_sample_size<S: IntoSeed>(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    n_perm: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
-) -> Vec<EnrichmentResult> {
-    fgsea_simple_with_sample_size_and_kind(
-        ranks,
-        pathways,
-        n_perm,
-        seed,
-        min_size,
-        max_size,
-        eps,
-        score_type,
-        gsea_param,
-        sample_size,
-        RSampleKind::Rejection,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea_simple_with_sample_size_and_kind<S: IntoSeed>(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    n_perm: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
-    sample_kind: RSampleKind,
-) -> Vec<EnrichmentResult> {
-    let seed = resolve_rng_seed(seed.into_seed());
-    run_gsea_internal(
-        ranks,
-        pathways,
-        n_perm,
-        seed,
-        min_size,
-        max_size,
-        eps,
-        score_type,
-        gsea_param,
-        false,
-        sample_size,
-        sample_kind,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea<S: IntoSeed + Copy>(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    nperm: Option<usize>,
-    n_perm_simple: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-) -> Vec<EnrichmentResult> {
-    fgsea_with_sample_size_and_kind(
-        ranks,
-        pathways,
-        nperm,
-        n_perm_simple,
-        seed,
-        min_size,
-        max_size,
-        eps,
-        score_type,
-        gsea_param,
-        101,
-        RSampleKind::Rejection,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea_with_sample_size<S: IntoSeed + Copy>(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    nperm: Option<usize>,
-    n_perm_simple: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
-) -> Vec<EnrichmentResult> {
-    fgsea_with_sample_size_and_kind(
-        ranks,
-        pathways,
-        nperm,
-        n_perm_simple,
-        seed,
-        min_size,
-        max_size,
-        eps,
-        score_type,
-        gsea_param,
-        sample_size,
-        RSampleKind::Rejection,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fgsea_with_sample_size_and_kind<S: IntoSeed + Copy>(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    nperm: Option<usize>,
-    n_perm_simple: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
-    sample_kind: RSampleKind,
-) -> Vec<EnrichmentResult> {
-    if let Some(nperm_simple_mode) = nperm {
-        fgsea_simple_with_sample_size_and_kind(
-            ranks,
-            pathways,
-            nperm_simple_mode,
-            seed,
-            min_size,
-            max_size,
-            eps,
-            score_type,
-            gsea_param,
-            sample_size,
-            sample_kind,
-        )
-    } else {
-        fgsea_multilevel_with_sample_size_and_kind(
-            ranks,
-            pathways,
-            n_perm_simple,
-            seed,
-            min_size,
-            max_size,
-            eps,
-            score_type,
-            gsea_param,
-            sample_size,
-            sample_kind,
-        )
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_gsea_internal(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    n_perm: usize,
-    seed: u64,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    allow_multilevel: bool,
-    sample_size: usize,
-    sample_kind: RSampleKind,
-) -> Vec<EnrichmentResult> {
+        ..
+    } = *options;
+    let seed = resolve_rng_seed(options.seed);
     let timing = timing_enabled();
     let total_start = Instant::now();
 
@@ -437,11 +215,11 @@ fn run_gsea_internal(
     // Match fgsea::preparePathways() bounds behavior:
     // minSize <- max(minSize, 1)
     // maxSize <- min(maxSize, length(universe) - 1)
-    let min_size = min_size.max(1);
-    let sample_size = sample_size.max(1);
-    let max_size = max_size.min(n_total.saturating_sub(1));
-    let eps = eps.clamp(0.0, 1.0);
-    let (_abs_weights, scaled_scores, ns_total) = ranks.prepare(gsea_param);
+    let min_size = options.min_size.max(1);
+    let sample_size = options.sample_size.max(1);
+    let max_size = options.max_size.min(n_total.saturating_sub(1));
+    let eps = options.eps.clamp(0.0, 1.0);
+    let (_abs_weights, scaled_scores, _) = ranks.prepare(gsea_param);
     // fgsea simple/multilevel wrapper path operates on prepareStats()-scaled integer stats.
     // Use the same scaled values (as f64) for observed ES and simple permutation stage.
     let simple_stats: Vec<f64> = scaled_scores.iter().map(|&v| v as f64).collect();
@@ -671,10 +449,9 @@ fn run_gsea_internal(
                 .fold(f64::INFINITY, f64::min);
             let eps_group = eps * denom_prob_min;
             let obs_es: Vec<f64> = idxs.iter().map(|&i| work[i].obs_es).collect();
-            let ml = run_multilevel_gsea_group(
+            let ml = run_multilevel_group(
                 n_total,
                 &scaled_scores,
-                ns_total,
                 k,
                 &obs_es,
                 score_type,
@@ -685,7 +462,7 @@ fn run_gsea_internal(
             (idxs, ml)
         };
 
-        type MultilevelGroupResult = (Vec<usize>, Vec<(f64, bool, Option<f64>)>);
+        type MultilevelGroupResult = (Vec<usize>, Vec<MultilevelTail>);
         let multilevel_results: Vec<MultilevelGroupResult> =
             if rayon::current_num_threads() > 1 && multilevel_groups_vec.len() > 1 {
                 multilevel_groups_vec
@@ -698,13 +475,13 @@ fn run_gsea_internal(
 
         for (idxs, ml) in multilevel_results {
             for (local_i, &global_i) in idxs.iter().enumerate() {
-                let (m_p, is_cp_ge_half, _m_err) = ml[local_i];
+                let tail = ml[local_i];
                 let denom_prob = (mode_fraction_vec[global_i] + 1) as f64 / (n_perm + 1) as f64;
-                work[global_i].p_value = (m_p / denom_prob).min(1.0);
+                work[global_i].p_value = (tail.p_value / denom_prob).min(1.0);
                 if work[global_i].p_value < eps {
                     work[global_i].p_value = eps;
                     work[global_i].log2err = None;
-                } else if is_cp_ge_half {
+                } else if tail.is_cp_ge_half {
                     work[global_i].log2err =
                         Some(multilevel_error(work[global_i].p_value, sample_size));
                 } else {
@@ -736,74 +513,13 @@ fn run_gsea_internal(
     log_stage_timing(timing, "total", total_start);
     final_results
 }
-#[allow(clippy::too_many_arguments)]
-fn run_multilevel_gsea_group(
-    n_total: usize,
-    scaled_scores: &[i64],
-    _ns_total: i64,
-    k: usize,
-    obs_es_list: &[f64],
-    score_type: ScoreType,
-    sample_size: usize,
-    seed: u64,
-    eps: f64,
-) -> Vec<(f64, bool, Option<f64>)> {
-    run_multilevel_gsea_group_impl(
-        n_total,
-        scaled_scores,
-        k,
-        obs_es_list,
-        score_type,
-        sample_size,
-        seed,
-        eps,
-    )
-}
 
+/// Run the hybrid GPU path: the simple stage on the GPU, refinement on the CPU.
 #[cfg(feature = "gpu")]
-#[allow(clippy::too_many_arguments)]
-pub fn run_gsea_gpu<S: IntoSeed>(
+pub fn run_fgsea_gpu(
     ranks: &RankedList,
     pathways: &[Pathway],
-    n_perm: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    score_type: ScoreType,
-    gsea_param: f64,
-) -> Result<Vec<EnrichmentResult>, anyhow::Error> {
-    run_gsea_gpu_with_config(
-        ranks, pathways, n_perm, seed, min_size, max_size, 1e-50, score_type, gsea_param, 101, true,
-    )
-}
-
-#[cfg(feature = "gpu")]
-#[allow(clippy::too_many_arguments)]
-pub fn run_gsea_gpu_with_config<S: IntoSeed>(
-    ranks: &RankedList,
-    pathways: &[Pathway],
-    n_perm: usize,
-    seed: S,
-    min_size: usize,
-    max_size: usize,
-    eps: f64,
-    score_type: ScoreType,
-    gsea_param: f64,
-    sample_size: usize,
-    allow_multilevel: bool,
-) -> Result<Vec<EnrichmentResult>, anyhow::Error> {
-    let seed = resolve_rng_seed(seed.into_seed());
-    run_gsea_gpu_with_config_impl(
-        ranks,
-        pathways,
-        n_perm,
-        seed,
-        min_size,
-        max_size,
-        eps,
-        score_type,
-        gsea_param,
-        sample_size,
-        allow_multilevel,
-    )
+    options: &FgseaOptions,
+) -> anyhow::Result<Vec<EnrichmentResult>> {
+    crate::gpu_algo::run(ranks, pathways, options)
 }

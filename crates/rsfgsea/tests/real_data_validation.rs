@@ -1,3 +1,6 @@
+// Exercises the positional API on purpose: it must keep matching `run_fgsea`.
+#![allow(deprecated)]
+
 #[cfg(test)]
 mod tests {
     use csv::StringRecord;
