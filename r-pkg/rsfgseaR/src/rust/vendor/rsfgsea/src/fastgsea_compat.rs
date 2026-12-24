@@ -201,26 +201,27 @@ impl CumulativeScorer {
 
             // Rebuild the hull of the block that holds the new hit.
             let block = (rank + 1) / block_len;
+            // Carry the last two hull points along instead of loading them again.
             let mut top = rank.max(block * block_len);
+            let mut before = hull_prev[top];
+            let (mut p_top, mut p_before) = (curve.at(top), curve.at(before));
             for c in rank + 1..=block_end(block) {
                 let pc = curve.at(c);
-                let mut b = top;
-                let mut pb = curve.at(b);
-                while hull_prev[top] != top {
-                    let a = hull_prev[top];
-                    let pa = curve.at(a);
-                    let turn = (pb.x - pa.x) * (pc.y - pb.y) - (pb.y - pa.y) * (pc.x - pb.x);
-                    if pc.y - pa.y < EPS || turn <= 0.0 {
+                while before != top {
+                    let turn = (p_top.x - p_before.x) * (pc.y - p_top.y)
+                        - (p_top.y - p_before.y) * (pc.x - p_top.x);
+                    if pc.y - p_before.y < EPS || turn <= 0.0 {
                         break;
                     }
-                    top = a;
-                    off_hull[b] = true;
-                    b = a;
-                    pb = pa;
+                    off_hull[top] = true;
+                    (top, p_top) = (before, p_before);
+                    before = hull_prev[top];
+                    p_before = curve.at(before);
                 }
                 hull_prev[c] = top;
                 off_hull[top] = false;
-                top = c;
+                (before, p_before) = (top, p_top);
+                (top, p_top) = (c, pc);
                 if !off_hull[c] {
                     break;
                 }

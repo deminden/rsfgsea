@@ -159,18 +159,49 @@ pub(super) fn enrichment_score_for_indices(
     }
 }
 
+/// Sorts distinct hits, with reusable buffers.
+#[derive(Default)]
+pub(super) struct HitOrder {
+    sorted: Vec<u32>,
+    /// One bit per gene, all zero between calls.
+    marks: Vec<u64>,
+}
+
+impl HitOrder {
+    fn sort(&mut self, hits: &[u32], n: usize) -> &[u32] {
+        let Self { sorted, marks } = self;
+        sorted.clear();
+        // Reading marks back takes one step per 64 genes.
+        if hits.len() < 32 || hits.len() < n / 512 {
+            sorted.extend_from_slice(hits);
+            sorted.sort_unstable();
+            return sorted;
+        }
+        marks.resize(n.div_ceil(64), 0);
+        for &hit in hits {
+            marks[hit as usize / 64] |= 1 << (hit % 64);
+        }
+        for (first, word) in (0..).step_by(64).zip(marks.iter_mut()) {
+            let mut rest = std::mem::take(word);
+            while rest != 0 {
+                sorted.push(first + rest.trailing_zeros());
+                rest &= rest - 1;
+            }
+        }
+        sorted
+    }
+}
+
 pub(super) fn enrichment_score_for_hits(
     abs_scores: &[f64],
     hits: &[u32],
-    sorted_hits: &mut Vec<u32>,
+    order: &mut HitOrder,
 ) -> f64 {
     let number_hits = hits.len();
     let number_miss = abs_scores.len().saturating_sub(number_hits);
-    sorted_hits.clear();
     let mut sum_hit_scores = 0.0;
     for &idx in hits {
         sum_hit_scores += abs_scores[idx as usize];
-        sorted_hits.push(idx);
     }
     if sum_hit_scores == 0.0 || number_miss == 0 {
         return 0.0;
@@ -181,10 +212,8 @@ pub(super) fn enrichment_score_for_hits(
     let mut best = 0.0_f32;
     let mut best_abs = f32::NEG_INFINITY;
 
-    sorted_hits.sort_unstable();
-
     let mut rank = 0usize;
-    for &hit in sorted_hits.iter() {
+    for &hit in order.sort(hits, abs_scores.len()) {
         let hit = hit as usize;
         if rank < hit {
             csum = advance_miss_gap_f32(
@@ -286,7 +315,7 @@ pub(super) fn advance_miss_gap_f32(
         *best = first;
     }
 
-    csum = repeat_add(csum, increment, count - 1);
+    csum = repeat_add_f32(csum, increment, count - 1);
 
     if count > 1 {
         let last_abs = csum.abs();
@@ -300,11 +329,53 @@ pub(super) fn advance_miss_gap_f32(
 
 /// Add `increment` one step at a time: a single product would round differently.
 #[inline(always)]
-fn repeat_add<T: Copy + AddAssign>(mut value: T, increment: T, count: usize) -> T {
+pub(super) fn repeat_add<T: Copy + AddAssign>(mut value: T, increment: T, count: usize) -> T {
     for _ in 0..count {
         value += increment;
     }
     value
+}
+
+/// The same bits as `count` additions of `increment`, one after another.
+///
+/// While the sum stays between two powers of two its spacing is constant, so
+/// each addition rounds to the same step and many of them can be taken at once.
+pub(super) fn repeat_add_f32(mut value: f32, increment: f32, mut count: usize) -> f32 {
+    // Below this, adding is faster than working out the steps.
+    const SHORT: usize = 24;
+    const MIN_MANTISSA: f64 = (1_u32 << 23) as f64;
+    while count > SHORT {
+        // Exact in f64: scaling by a power of two, and integers below 2^24.
+        let exponent = (value.to_bits() >> 23) & 0xff;
+        if !(24..255).contains(&exponent) {
+            break;
+        }
+        let spacing = f64::from(f32::from_bits((exponent - 23) << 23));
+        let exact_step = f64::from(increment) / spacing;
+        let step = exact_step.round();
+        if (exact_step - step).abs() == 0.5 {
+            // Ties round to even, so steps differ.
+            break;
+        }
+        let mantissa = f64::from(value).abs() / spacing;
+        let grows = (value > 0.0) == (increment > 0.0);
+        let room = if grows {
+            2.0 * MIN_MANTISSA - mantissa
+        } else {
+            mantissa - MIN_MANTISSA
+        };
+        // Stay one step clear of the power of two, where the spacing changes.
+        let safe = (room / (step.abs() + 1.0)) as usize;
+        let steps = safe.saturating_sub(1).min(count);
+        if steps == 0 {
+            value += increment;
+            count -= 1;
+        } else {
+            value = (f64::from(value) + steps as f64 * step * spacing) as f32;
+            count -= steps;
+        }
+    }
+    repeat_add(value, increment, count)
 }
 
 #[cfg(test)]

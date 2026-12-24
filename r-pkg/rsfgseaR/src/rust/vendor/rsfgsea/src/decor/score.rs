@@ -211,26 +211,20 @@ pub(super) fn update_decor_batched_counts(
         let miss = (hit_idx - rank_idx) as f64 / denom;
         let row = &penalties_rank_major[rank_idx * n_pathways..(rank_idx + 1) * n_pathways];
 
-        for (pathway_idx, &penalty) in row.iter().enumerate() {
+        let without_weight = (rank_idx + 1) as f64 * inv_m - miss;
+        let totals = scratch.csum.iter_mut().zip(&scratch.nr);
+        let extremes = scratch.max_p.iter_mut().zip(&mut scratch.min_p);
+        for ((&penalty, (csum, &nr)), (max_p, min_p)) in row.iter().zip(totals).zip(extremes) {
             let adj = base * penalty;
-            scratch.csum[pathway_idx] += adj;
-            let nr = scratch.nr[pathway_idx];
-            let top = if nr == 0.0 {
-                (rank_idx + 1) as f64 * inv_m - miss
-            } else {
-                scratch.csum[pathway_idx] / nr - miss
-            };
-            let bottom = if nr == 0.0 {
-                top - inv_m
-            } else {
-                top - adj / nr
-            };
-            if top > scratch.max_p[pathway_idx] {
-                scratch.max_p[pathway_idx] = top;
-            }
-            if bottom < scratch.min_p[pathway_idx] {
-                scratch.min_p[pathway_idx] = bottom;
-            }
+            *csum += adj;
+            // Plain selects instead of branches, so that the loop vectorizes.
+            let no_weight = nr == 0.0;
+            let weighted = *csum / nr - miss;
+            let top = if no_weight { without_weight } else { weighted };
+            let step = adj / nr;
+            let bottom = top - if no_weight { inv_m } else { step };
+            *max_p = if top > *max_p { top } else { *max_p };
+            *min_p = if bottom < *min_p { bottom } else { *min_p };
         }
     }
 
