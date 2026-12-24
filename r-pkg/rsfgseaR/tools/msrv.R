@@ -111,6 +111,30 @@ if (!is.na(msrv)) {
   }
 }
 
+# From Rust 1.101 on, Windows GNU builds use native thread-local storage. It
+# needs Binutils 2.44; with an older linker the package installs but crashes R.
+if (.Platform[["OS.type"]] == "windows" &&
+  utils::compareVersion(current_rust_version, "1.101.0") >= 0) {
+  ld_version <- tryCatch(
+    extract_semver(system("ld --version", intern = TRUE)[1]),
+    error = function(e) NA
+  )
+  if (is.na(ld_version)) {
+    message("Could not read the linker version. Rust 1.101 and newer need Binutils 2.44.")
+  } else if (utils::compareVersion(ld_version, "2.44") < 0) {
+    fmt <- paste0(
+      "\n------------------ [UNSUPPORTED RUST VERSION]------------------\n",
+      "- Rust %s needs Binutils 2.44 or newer on Windows.\n",
+      "- Rtools provides Binutils %s, which would make R crash.\n",
+      "- Install Rust 1.100.0 and select it for this build:\n",
+      "    rustup toolchain install 1.100.0 --target x86_64-pc-windows-gnu\n",
+      "    set the environment variable RUSTUP_TOOLCHAIN=1.100.0\n",
+      "---------------------------------------------------------------"
+    )
+    stop(sprintf(fmt, current_rust_version, ld_version))
+  }
+}
+
 # print the versions
 versions_fmt <- "Using %s\nUsing %s"
 message(sprintf(versions_fmt, cargo_version, rustc_version))

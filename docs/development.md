@@ -38,6 +38,9 @@ R package maintenance:
 Toolchain:
 
 - `rust-toolchain.toml` and CI build with Rust 1.101.0
+- the R package on Windows is the exception and uses Rust 1.100.0, also in CI: Rust 1.101 and newer
+  need Binutils 2.44 there, and Rtools45 has 2.43. `tools/msrv.R` stops an install with that
+  combination, because the package would crash R.
 - the minimum supported version is 1.97.1, set as `rust-version` in the crates and in the R package's
   `SystemRequirements`; check it with `cargo +1.97.1 check --workspace --all-targets`
 
