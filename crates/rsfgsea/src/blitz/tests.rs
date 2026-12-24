@@ -23,6 +23,32 @@ fn numpy_mt19937_permutation_matches_reference() {
 }
 
 #[test]
+fn repeated_addition_takes_the_same_steps() {
+    let mut rng = NumpyMt19937::new(4);
+    let mut uniform = || rng.standard_normals(1)[0].abs().min(1.0) as f32;
+    for round in 0..20_000 {
+        let count = (uniform() * 3_000.0) as usize;
+        // Powers of two make ties, the others are ordinary step sizes.
+        let step = match round % 4 {
+            0 => 2.0_f32.powi(-(round % 40)),
+            1 => uniform() * 1e-9,
+            _ => 1.0 / (2.0 + uniform() * 40_000.0),
+        };
+        for start in [0.0, uniform(), -uniform(), uniform() * 1e-4, 1.0, -0.5] {
+            for increment in [step, -step] {
+                let got = repeat_add_f32(start, increment, count);
+                let expected = repeat_add(start, increment, count);
+                assert_eq!(
+                    got.to_bits(),
+                    expected.to_bits(),
+                    "{start} {increment} {count}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn permutation_buffers_give_the_same_choices() {
     let mut a = NumpyMt19937::new(9);
     let mut b = NumpyMt19937::new(9);
