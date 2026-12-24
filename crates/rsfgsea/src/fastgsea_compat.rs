@@ -253,7 +253,7 @@ impl CumulativeScorer {
 }
 
 /// Null scores of one pathway, counted against its observed score and zero.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NullTally {
     pub le_es: usize,
     pub ge_es: usize,

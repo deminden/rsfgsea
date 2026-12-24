@@ -2,6 +2,7 @@
 
 use super::DecorWorking;
 use crate::core::ScoreType;
+use crate::fastgsea_compat::NullTally;
 use anyhow::{Result, bail};
 
 pub(super) const DECOR_BATCH_MIN_GROUP_PATHWAYS: usize = 16;
@@ -107,16 +108,6 @@ pub(super) fn calculate_es_decor_prechecked(
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct DecorNullCounts {
-    pub(super) n_le_es: usize,
-    pub(super) n_ge_es: usize,
-    pub(super) n_le_zero: usize,
-    pub(super) n_ge_zero: usize,
-    pub(super) le_zero_sum: f64,
-    pub(super) ge_zero_sum: f64,
-}
-
 #[derive(Default)]
 pub(super) struct DecorBatchScratch {
     pub(super) nr: Vec<f64>,
@@ -193,7 +184,7 @@ pub(super) fn update_decor_batched_counts(
     observed_es: &[f64],
     n_total: usize,
     score_type: ScoreType,
-    counts: &mut [DecorNullCounts],
+    counts: &mut [NullTally],
     scratch: &mut DecorBatchScratch,
 ) {
     let m = selected.len();
@@ -243,58 +234,15 @@ pub(super) fn update_decor_batched_counts(
         }
     }
 
-    match score_type {
-        ScoreType::Std => {
-            for pathway_idx in 0..n_pathways {
-                let rand_es = if scratch.max_p[pathway_idx] == -scratch.min_p[pathway_idx] {
-                    0.0
-                } else if scratch.max_p[pathway_idx] > -scratch.min_p[pathway_idx] {
-                    scratch.max_p[pathway_idx]
-                } else {
-                    scratch.min_p[pathway_idx]
-                };
-                update_decor_null_count(
-                    &mut counts[pathway_idx],
-                    rand_es,
-                    observed_es[pathway_idx],
-                );
-            }
-        }
-        ScoreType::Pos => {
-            for pathway_idx in 0..n_pathways {
-                update_decor_null_count(
-                    &mut counts[pathway_idx],
-                    scratch.max_p[pathway_idx],
-                    observed_es[pathway_idx],
-                );
-            }
-        }
-        ScoreType::Neg => {
-            for pathway_idx in 0..n_pathways {
-                update_decor_null_count(
-                    &mut counts[pathway_idx],
-                    scratch.min_p[pathway_idx],
-                    observed_es[pathway_idx],
-                );
-            }
-        }
-    }
-}
-
-#[inline]
-pub(super) fn update_decor_null_count(count: &mut DecorNullCounts, rand_es: f64, observed_es: f64) {
-    if rand_es <= observed_es {
-        count.n_le_es += 1;
-    }
-    if rand_es >= observed_es {
-        count.n_ge_es += 1;
-    }
-    if rand_es <= 0.0 {
-        count.n_le_zero += 1;
-        count.le_zero_sum += rand_es;
-    }
-    if rand_es >= 0.0 {
-        count.n_ge_zero += 1;
-        count.ge_zero_sum += rand_es;
+    let extremes = scratch.max_p.iter().zip(&scratch.min_p);
+    for ((count, &observed), (&max_p, &min_p)) in counts.iter_mut().zip(observed_es).zip(extremes) {
+        let null_es = match score_type {
+            ScoreType::Std if max_p == -min_p => 0.0,
+            ScoreType::Std if max_p > -min_p => max_p,
+            ScoreType::Std => min_p,
+            ScoreType::Pos => max_p,
+            ScoreType::Neg => min_p,
+        };
+        count.record(null_es, observed);
     }
 }
