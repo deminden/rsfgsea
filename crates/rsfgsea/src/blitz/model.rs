@@ -1,7 +1,7 @@
 //! Null model: anchor permutations, gamma fits and smoothing.
 
 use super::compat::NumpyMt19937;
-use super::enrichment::enrichment_score_for_hits;
+use super::enrichment::{HitOrder, enrichment_score_for_hits};
 use super::gamma_fit::{GammaFitScratch, fit_gamma_floc0_with_scratch};
 use super::signature::{BlitzSignature, CleanedPathway, max_cleaned_library_size};
 use super::smoothing::{LinearInterp, lowess_interpolation};
@@ -63,7 +63,7 @@ pub(super) struct AnchorScratch {
     pub(super) neg_abs: Vec<f64>,
     pub(super) permutation: Vec<u32>,
     pub(super) partners: Vec<u32>,
-    pub(super) sorted_hits: Vec<u32>,
+    pub(super) hit_order: HitOrder,
     pub(super) gamma_fit: GammaFitScratch,
 }
 
@@ -77,7 +77,7 @@ impl AnchorScratch {
             neg_abs: Vec::with_capacity(permutations),
             permutation: Vec::with_capacity(signature_len),
             partners: Vec::new(),
-            sorted_hits: Vec::new(),
+            hit_order: HitOrder::default(),
             gamma_fit: GammaFitScratch::new(permutations),
         }
     }
@@ -364,8 +364,7 @@ pub(super) fn estimate_anchor(
             &mut scratch.permutation,
             &mut scratch.partners,
         );
-        let value =
-            enrichment_score_for_hits(&signature.abs_scores, hits, &mut scratch.sorted_hits);
+        let value = enrichment_score_for_hits(&signature.abs_scores, hits, &mut scratch.hit_order);
         if value.is_finite() {
             scratch.es.push(value);
         }

@@ -268,12 +268,14 @@ fn sorted_hit_anchor_es_matches_marker_reference_exactly() {
         vec![255, 7, 128, 1, 64, 9, 200],
         vec![13, 14, 15, 16, 17, 18, 19, 20],
         vec![101, 5, 230, 44, 177, 6, 88, 2, 199],
+        // Enough hits to be sorted by marks.
+        (0..80).map(|i| i * 90 % 257).collect(),
     ];
-    let mut sorted_hits = Vec::new();
+    let mut order = HitOrder::default();
     let mut marker = HitMarker::new(abs_scores.len());
     for hits in hit_sets {
         let hits_u32 = hits.iter().map(|&idx| idx as u32).collect::<Vec<_>>();
-        let observed = enrichment_score_for_hits(&abs_scores, &hits_u32, &mut sorted_hits);
+        let observed = enrichment_score_for_hits(&abs_scores, &hits_u32, &mut order);
         let expected = enrichment_score_for_hits_marker_reference(&abs_scores, &hits, &mut marker);
         assert_f64_bits("sorted-hit anchor ES", observed, expected);
     }
