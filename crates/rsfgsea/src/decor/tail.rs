@@ -196,6 +196,11 @@ impl<'a> TailScorer<'a> {
         let max_p = max_p.into_iter().fold(f64::NEG_INFINITY, f64::max);
         let min_p = min_p.into_iter().fold(f64::INFINITY, f64::min);
 
+        self.tail_score(max_p, min_p)
+    }
+
+    #[inline(always)]
+    fn tail_score(&self, max_p: f64, min_p: f64) -> f64 {
         let es = match self.score_type {
             ScoreType::Std if max_p == -min_p => 0.0,
             ScoreType::Std if max_p > -min_p => max_p,
@@ -204,6 +209,139 @@ impl<'a> TailScorer<'a> {
             ScoreType::Neg => min_p,
         };
         if self.positive_tail { es } else { -es }
+    }
+}
+
+/// Running sums of the current hits, good enough to settle most proposals.
+///
+/// Moving one hit changes the weights between its old and new slot and shifts
+/// the sums behind them. Updating them that way rounds differently from
+/// [`TailScorer::score`], so a proposal too close to call goes to the scorer.
+///
+/// The vectors are padded to whole blocks. Padding has NaN misses, which never
+/// win a comparison.
+#[derive(Default)]
+struct RunningTail {
+    weights: Vec<f64>,
+    sums: Vec<f64>,
+    /// Misses before each hit.
+    misses: Vec<f64>,
+    /// Weight, sum and misses that a proposal replaced.
+    replaced: Vec<[f64; 3]>,
+    /// Largest total since the last rebuild, and the updates since then.
+    peak_total: f64,
+    updates: usize,
+}
+
+impl RunningTail {
+    const LANES: usize = 8;
+
+    fn rebuild(&mut self, scorer: &TailScorer, hits: &[usize]) {
+        let len = hits.len().next_multiple_of(Self::LANES);
+        for (values, padding) in [
+            (&mut self.weights, 0.0),
+            (&mut self.sums, 0.0),
+            (&mut self.misses, f64::NAN),
+        ] {
+            values.clear();
+            values.resize(len, padding);
+        }
+        self.peak_total = self.fill(scorer, hits, 0, hits.len(), 0.0);
+        self.updates = 0;
+    }
+
+    /// Set the slots `first..end` and return the running sum after them.
+    #[inline(always)]
+    fn fill(
+        &mut self,
+        scorer: &TailScorer,
+        hits: &[usize],
+        first: usize,
+        end: usize,
+        mut sum: f64,
+    ) -> f64 {
+        self.replaced.resize(hits.len(), [0.0; 3]);
+        let slots = self.weights[first..end]
+            .iter_mut()
+            .zip(&mut self.sums[first..end])
+            .zip(&mut self.misses[first..end])
+            .zip(&mut self.replaced);
+        let inputs = hits[first..end].iter().zip(&scorer.penalty[first..end]);
+        for ((((weights, sums), misses), replaced), (i, (&hit, &penalty))) in
+            slots.zip((first..).zip(inputs))
+        {
+            *replaced = [*weights, *sums, *misses];
+            let weight = scorer.stats_abs[hit] * penalty;
+            sum += weight;
+            *weights = weight;
+            *sums = sum;
+            *misses = (hit - i) as f64;
+        }
+        sum
+    }
+
+    /// Tell whether `hits`, which differ from the current hits only in the
+    /// slots `first..end`, score at least `bound`. If so, they become current.
+    fn propose(
+        &mut self,
+        scorer: &mut TailScorer,
+        hits: &[usize],
+        (first, end): (usize, usize),
+        bound: f64,
+    ) -> bool {
+        let m = hits.len();
+        let before = if first == 0 {
+            0.0
+        } else {
+            self.sums[first - 1]
+        };
+        let old_sum = self.sums[end - 1];
+        let shift = self.fill(scorer, hits, first, end, before) - old_sum;
+        self.sums[end..].iter_mut().for_each(|sum| *sum += shift);
+        self.updates += 1;
+        let total = self.sums[m - 1];
+        self.peak_total = self.peak_total.max(total);
+
+        let per_weight = 1.0 / total;
+        let per_miss = 1.0 / (scorer.stats_abs.len() - m) as f64;
+        let mut max_p = [f64::NEG_INFINITY; Self::LANES];
+        let mut min_p = [f64::INFINITY; Self::LANES];
+        let weights = self.weights.as_chunks::<{ Self::LANES }>().0;
+        let sums = self.sums.as_chunks::<{ Self::LANES }>().0;
+        let misses = self.misses.as_chunks::<{ Self::LANES }>().0;
+        for ((weights, sums), misses) in weights.iter().zip(sums).zip(misses) {
+            for lane in 0..Self::LANES {
+                let top = sums[lane] * per_weight - misses[lane] * per_miss;
+                let bottom = top - weights[lane] * per_weight;
+                let (max, min) = (max_p[lane], min_p[lane]);
+                max_p[lane] = if top > max { top } else { max };
+                min_p[lane] = if bottom < min { bottom } else { min };
+            }
+        }
+        let max_p = max_p.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let min_p = min_p.into_iter().fold(f64::INFINITY, f64::min);
+
+        // Every update adds at most `m + 2` rounding errors of the size of
+        // the largest total. The factor 8 leaves ample room.
+        let errors = 8 * (self.updates + 2) * (m + 8);
+        let margin = errors as f64 * f64::EPSILON * self.peak_total * per_weight;
+        let score = scorer.tail_score(max_p, min_p);
+        let sides_differ = scorer.score_type != ScoreType::Std || (max_p + min_p).abs() > margin;
+        let accepted = if sides_differ && (score - bound).abs() > margin {
+            score > bound
+        } else {
+            scorer.score(hits) >= bound
+        };
+        if !accepted {
+            for (i, &[weight, sum, misses]) in (first..end).zip(&self.replaced) {
+                self.weights[i] = weight;
+                self.sums[i] = sum;
+                self.misses[i] = misses;
+            }
+            self.sums[end..].iter_mut().for_each(|sum| *sum -= shift);
+            self.updates += 1;
+        }
+        accepted
     }
 }
 
@@ -234,6 +372,7 @@ fn decor_mix_tail_sample(
     sample: &mut DecorTailSample,
     bound: f64,
     scorer: &mut TailScorer,
+    running: &mut RunningTail,
     rng: &mut Mt19937Compat,
 ) {
     let n_total = scorer.stats_abs.len();
@@ -248,6 +387,7 @@ fn decor_mix_tail_sample(
     let mut attempts = 0usize;
     let slots = UniformRange::new(0, k - 1);
     let positions = UniformRange::new(0, n_total - 1);
+    running.rebuild(scorer, &sample.hits);
     while accepts < target_accepts && attempts < max_attempts {
         attempts += 1;
         let old_slot = slots.draw(rng);
@@ -259,14 +399,16 @@ fn decor_mix_tail_sample(
         };
 
         let new_slot = move_sorted_hit(&mut sample.hits, old_slot, insert_at, new_value);
-        let score = scorer.score(&sample.hits);
-        if score >= bound {
-            sample.score = score;
+        let changed = (old_slot.min(new_slot), old_slot.max(new_slot) + 1);
+        if running.propose(scorer, &sample.hits, changed, bound) {
             accepts += 1;
         } else {
             let insert_at = old_slot + usize::from(new_slot < old_slot);
             move_sorted_hit(&mut sample.hits, new_slot, insert_at, old_value);
         }
+    }
+    if accepts > 0 {
+        sample.score = scorer.score(&sample.hits);
     }
 }
 
@@ -299,6 +441,7 @@ pub(super) fn run_decor_multilevel_tail(
     let eps_ln = (eps > 0.0).then(|| eps.ln());
     let mut rng = Mt19937Compat::new(seed as u32);
     let mut scorer = TailScorer::new(stats_abs, penalty, score_type, positive_tail);
+    let mut running = RunningTail::default();
     let mut samples = (0..sample_size)
         .map(|_| decor_random_tail_sample(&mut scorer, &mut rng))
         .collect::<Vec<_>>();
@@ -364,7 +507,7 @@ pub(super) fn run_decor_multilevel_tail(
         for _ in 0..sample_size {
             let source = uid_wrapper(0, high_last, &mut rng);
             let mut sample = high_samples[source].clone();
-            decor_mix_tail_sample(&mut sample, bound, &mut scorer, &mut rng);
+            decor_mix_tail_sample(&mut sample, bound, &mut scorer, &mut running, &mut rng);
             samples.push(sample);
         }
     }
@@ -500,4 +643,55 @@ pub(super) fn run_decor_adaptive_tail(
     summarize_adaptive_tail_values(final_values, options.final_sample_size, eps)
         .map(|(result, _range)| result)
         .or(Some(first_result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RunningTail, TailScorer, move_sorted_hit};
+    use crate::core::ScoreType;
+    use crate::rng_compat::Mt19937Compat;
+
+    #[test]
+    fn running_tail_decides_like_the_scorer() {
+        let n = 300;
+        let mut rng = Mt19937Compat::new(5);
+        // Small integers make scores that tie with the bound common.
+        let stats: Vec<f64> = (0..n).map(|_| f64::from(rng.next_u32() % 3)).collect();
+        for score_type in [ScoreType::Std, ScoreType::Pos, ScoreType::Neg] {
+            for (m, positive_tail) in [(1, true), (8, false), (21, true), (40, false)] {
+                let penalty: Vec<f64> = (0..m)
+                    .map(|_| f64::from(rng.next_u32() % 2 + 1) / 2.0)
+                    .collect();
+                let mut scorer = TailScorer::new(&stats, &penalty, score_type, positive_tail);
+                let mut hits: Vec<usize> = (0..m).map(|i| i * 7).collect();
+                let mut running = RunningTail::default();
+                running.rebuild(&scorer, &hits);
+                let mut accepted = 0;
+                for _ in 0..3_000 {
+                    let before = hits.clone();
+                    let slot = rng.next_u32() as usize % m;
+                    let value = rng.next_u32() as usize % n;
+                    let Err(insert_at) = hits.binary_search(&value) else {
+                        continue;
+                    };
+                    let target = move_sorted_hit(&mut hits, slot, insert_at, value);
+                    let score = scorer.score(&hits);
+                    let bound = match rng.next_u32() % 3 {
+                        0 => score,
+                        1 => score - 0.01,
+                        _ => score + 0.01,
+                    };
+                    let changed = (slot.min(target), slot.max(target) + 1);
+                    let decision = running.propose(&mut scorer, &hits, changed, bound);
+                    assert_eq!(decision, score >= bound);
+                    if decision {
+                        accepted += 1;
+                    } else {
+                        hits = before;
+                    }
+                }
+                assert!(accepted > 500);
+            }
+        }
+    }
 }
