@@ -15,7 +15,7 @@ use crate::algo_support::{
 use crate::core::{DecorOptions, EnrichmentResult, Pathway, RankedList};
 use crate::fastgsea_compat::NullTally;
 use crate::options::FgseaOptions;
-use crate::rng_compat::{RLecuyerCmrgSeedCompat, RSampleKind, RUniform};
+use crate::rng_compat::{RLecuyerCmrgSeedCompat, RSampleKind, RUniform, SamplePool};
 use anyhow::Result;
 use rayon::prelude::*;
 use score::{
@@ -23,7 +23,7 @@ use score::{
     update_decor_batched_counts,
 };
 use std::collections::{BTreeMap, HashMap};
-use tail::{decor_pathway_seed, run_decor_adaptive_tail, run_decor_multilevel_tail};
+use tail::{TailScorer, decor_pathway_seed, run_decor_adaptive_tail, run_decor_multilevel_tail};
 
 pub use crate::legacy::decor::*;
 pub use cache::{
@@ -135,11 +135,24 @@ pub fn run_decor(
                 let mut rng =
                     RLecuyerCmrgSeedCompat::from_r_set_seed(decor_pathway_seed(seed, group.size));
                 let mut scratch = DecorBatchScratch::default();
+                let mut pool = SamplePool::new(n_total);
+                let mut selected = Vec::with_capacity(group.size);
+                // Batched groups are scored together instead.
+                let mut scorers = Vec::new();
+                if !group.use_batched {
+                    scorers.extend(group.work_indices.iter().map(|&idx| {
+                        let w = &work[idx];
+                        let scorer =
+                            TailScorer::new(&simple_stats_abs, &w.penalty, score_type, true);
+                        (scorer, w.es)
+                    }));
+                }
                 for _ in 0..n_perm {
-                    let mut selected = rng.sample_int_no_replace_with_kind(
-                        n_total,
+                    rng.sample_from_pool(
+                        &mut pool,
                         group.size,
                         RSampleKind::Rejection,
+                        &mut selected,
                     );
                     for idx in &mut selected {
                         *idx -= 1;
@@ -157,16 +170,8 @@ pub fn run_decor(
                             &mut scratch,
                         );
                     } else {
-                        for (count, work_idx) in counts.iter_mut().zip(group.work_indices.iter()) {
-                            let w = &work[*work_idx];
-                            let (rand_es, _) = calculate_es_decor_prechecked(
-                                &simple_stats,
-                                &selected,
-                                &w.penalty,
-                                n_total,
-                                score_type,
-                            );
-                            count.record(rand_es, w.es);
+                        for (count, (scorer, observed)) in counts.iter_mut().zip(&mut scorers) {
+                            count.record(scorer.score(&selected), *observed);
                         }
                     }
                 }

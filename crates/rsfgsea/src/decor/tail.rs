@@ -123,7 +123,7 @@ pub(super) struct DecorAdaptiveTailResult {
 /// running sums so the divisions can be done several at a time.
 ///
 /// [`calculate_es_decor_prechecked`]: super::score::calculate_es_decor_prechecked
-struct TailScorer<'a> {
+pub(super) struct TailScorer<'a> {
     stats_abs: &'a [f64],
     penalty: &'a [f64],
     score_type: ScoreType,
@@ -133,7 +133,7 @@ struct TailScorer<'a> {
 }
 
 impl<'a> TailScorer<'a> {
-    fn new(
+    pub(super) fn new(
         stats_abs: &'a [f64],
         penalty: &'a [f64],
         score_type: ScoreType,
@@ -148,7 +148,7 @@ impl<'a> TailScorer<'a> {
         }
     }
 
-    fn score(&mut self, hits: &[usize]) -> f64 {
+    pub(super) fn score(&mut self, hits: &[usize]) -> f64 {
         const LANES: usize = 4;
         let m = hits.len();
         let mut sum = 0.0_f64;

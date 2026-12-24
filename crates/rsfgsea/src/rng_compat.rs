@@ -86,6 +86,22 @@ impl Mt19937Compat {
     }
 }
 
+/// The numbers `1..=n` to sample from without replacement.
+pub struct SamplePool {
+    items: Vec<usize>,
+    /// Slots changed by the running draw, to restore them afterwards.
+    taken: Vec<usize>,
+}
+
+impl SamplePool {
+    pub fn new(n: usize) -> Self {
+        Self {
+            items: (1..=n).collect(),
+            taken: Vec::new(),
+        }
+    }
+}
+
 /// R's `unif_rand()` and the integer sampling built on it.
 pub trait RUniform {
     /// One draw from `unif_rand()`.
@@ -120,7 +136,8 @@ pub trait RUniform {
         if dn == 0 {
             return 0;
         }
-        let bits = (dn as f64).log2().ceil() as i32;
+        // R's `(int) ceil(log2(dn))`.
+        let bits = (u64::BITS - (dn - 1).leading_zeros()) as i32;
         loop {
             let dv = self.rbits(bits);
             if dv < dn {
@@ -140,29 +157,47 @@ pub trait RUniform {
         (self.r_unif_index_with_kind(n as u64, sample_kind) + 1) as usize
     }
 
+    #[cfg(test)]
     fn sample_int_no_replace_with_kind(
         &mut self,
         n: usize,
         size: usize,
         sample_kind: RSampleKind,
     ) -> Vec<usize> {
+        let mut pool = SamplePool::new(n);
+        let mut out = Vec::with_capacity(size);
+        self.sample_from_pool(&mut pool, size, sample_kind, &mut out);
+        out
+    }
+
+    /// `sample.int(n, size)` for the `n` of `pool`, which can be used again.
+    fn sample_from_pool(
+        &mut self,
+        pool: &mut SamplePool,
+        size: usize,
+        sample_kind: RSampleKind,
+        out: &mut Vec<usize>,
+    ) {
+        let SamplePool { items, taken } = pool;
+        let n = items.len();
         assert!(
             size <= n,
             "sample_int_no_replace: size ({size}) must be <= n ({n})"
         );
-        let mut pool: Vec<usize> = (1..=n).collect();
-        let mut out = Vec::with_capacity(size);
+        out.clear();
+        taken.clear();
 
         // Mirrors R's do_sample() no-replacement path: at step i, draw
         // j in [0, n-i-1], output pool[j], then move pool[n-i-1] into j.
-        for i in 0..size {
-            let dn = n - i;
+        for dn in (n - size + 1..=n).rev() {
             let j = self.r_unif_index_with_kind(dn as u64, sample_kind) as usize;
-            out.push(pool[j]);
-            pool[j] = pool[dn - 1];
+            out.push(items[j]);
+            items[j] = items[dn - 1];
+            taken.push(j);
         }
-
-        out
+        for &j in taken.iter() {
+            items[j] = j + 1;
+        }
     }
 
     fn consume_sample_shuffle_with_kind(&mut self, n: usize, sample_kind: RSampleKind) {
@@ -391,7 +426,7 @@ pub fn combination(a: usize, b: usize, k: usize, rng: &mut Mt19937Compat) -> Vec
 mod tests {
     use super::{
         Mt19937Compat, RLecuyerCmrgSeedCompat, RMt19937SeedCompat, RSampleKind, RUniform,
-        UniformRange, uid_wrapper,
+        SamplePool, UniformRange, uid_wrapper,
     };
 
     #[test]
@@ -460,6 +495,19 @@ mod tests {
             seed20260322_fresh.sample_int_no_replace_with_kind(20, 5, RSampleKind::Rounding),
             vec![8usize, 9, 11, 17, 1]
         );
+    }
+
+    #[test]
+    fn a_reused_pool_samples_like_a_new_one() {
+        let mut a = RLecuyerCmrgSeedCompat::from_r_set_seed(3);
+        let mut b = RLecuyerCmrgSeedCompat::from_r_set_seed(3);
+        let mut pool = SamplePool::new(50);
+        let mut out = Vec::new();
+        for size in [50, 0, 7, 49, 1, 50] {
+            a.sample_from_pool(&mut pool, size, RSampleKind::Rejection, &mut out);
+            let expected = b.sample_int_no_replace_with_kind(50, size, RSampleKind::Rejection);
+            assert_eq!(out, expected);
+        }
     }
 
     #[test]

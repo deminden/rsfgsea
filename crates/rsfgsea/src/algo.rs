@@ -9,7 +9,9 @@ use crate::fastgsea_compat::{
 };
 use crate::multilevel::run_multilevel_group;
 use crate::options::FgseaOptions;
-use crate::rng_compat::{RLecuyerCmrgSeedCompat, RMt19937SeedCompat, RSampleKind, RUniform};
+use crate::rng_compat::{
+    RLecuyerCmrgSeedCompat, RMt19937SeedCompat, RSampleKind, RUniform, SamplePool,
+};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -269,11 +271,12 @@ pub fn run_fgsea(
             // R's L'Ecuyer-CMRG worker RNG rather than boost::mt19937. Each
             // simple-mode chunk uses its own sampled worker seed.
             let w = &mut work[0];
+            let mut pool = SamplePool::new(n_total);
+            let mut selected = Vec::with_capacity(w.size);
             for (chunk_perm, chunk_seed) in simple_chunk_plan {
                 let mut rng = RLecuyerCmrgSeedCompat::from_r_set_seed(chunk_seed as u32);
                 for _ in 0..chunk_perm {
-                    let mut selected =
-                        rng.sample_int_no_replace_with_kind(n_total, w.size, sample_kind);
+                    rng.sample_from_pool(&mut pool, w.size, sample_kind, &mut selected);
                     for idx in &mut selected {
                         *idx -= 1;
                     }
