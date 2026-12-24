@@ -19,6 +19,8 @@ Supporting directories:
 R package maintenance:
 
 - `scripts/sync_r_vendor.sh`: refreshes the vendored Rust core used by `r-pkg/rsfgseaR`
+- `scripts/build_r_vendor_bundle.sh`: builds `vendor.tar.xz`, the offline Cargo bundle shipped in
+  the R source tarball; generated locally and in CI, never committed
 - `r-pkg/rsfgseaR/cleanup`: removes generated R package build artifacts before packaging/checks
 
 ## What To Keep Stable
@@ -38,6 +40,7 @@ From repo root:
 ```bash
 ./r-pkg/rsfgseaR/cleanup
 ./scripts/sync_r_vendor.sh
+./scripts/build_r_vendor_bundle.sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features

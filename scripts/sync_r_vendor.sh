@@ -6,7 +6,6 @@ src_root="$repo_root/crates/rsfgsea"
 package_src_root="$repo_root/r-pkg/rsfgseaR/src"
 rust_root="$package_src_root/rust"
 vendor_root="$rust_root/vendor/rsfgsea"
-vendor_tarball="$rust_root/vendor.tar.xz"
 python_bin="${PYTHON:-}"
 
 if [[ ! -d "$src_root" ]]; then
@@ -71,44 +70,8 @@ PY
 
 cargo generate-lockfile --manifest-path "$rust_root/Cargo.toml"
 
-tmp_vendor_dir="$(mktemp -d)"
-
-cleanup() {
-  rm -rf "$tmp_vendor_dir"
-}
-trap cleanup EXIT
-
-cargo vendor --locked --manifest-path "$rust_root/Cargo.toml" "$tmp_vendor_dir" >/dev/null
-
-rm -f "$vendor_tarball"
-"$python_bin" - "$tmp_vendor_dir" "$vendor_tarball" <<'PY'
-import os
-import sys
-import tarfile
-from pathlib import Path
-
-src = Path(sys.argv[1])
-out = Path(sys.argv[2])
-
-
-def reset_metadata(info: tarfile.TarInfo) -> tarfile.TarInfo:
-    info.uid = 0
-    info.gid = 0
-    info.uname = ""
-    info.gname = ""
-    info.mtime = 0
-    return info
-
-
-with tarfile.open(out, "w:xz") as tar:
-    for path in sorted(src.rglob("*")):
-        arcname = Path(".") / path.relative_to(src)
-        tar.add(path, arcname=os.fspath(arcname), recursive=False, filter=reset_metadata)
-PY
-
 # Keep the R package source tree free of unpacked Cargo vendor directories.
 rm -rf "$package_src_root/vendor" "$package_src_root/.cargo"
 rm -f "$rust_root/vendor-config.toml"
 
 echo "Synced vendored rsfgsea into $vendor_root"
-echo "Updated offline Cargo bundle at $vendor_tarball"
