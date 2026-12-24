@@ -188,6 +188,31 @@ impl ChunkLayout {
     }
 }
 
+/// A position whose prefix scored above the bound before.
+///
+/// Its prefix is updated with every swap and usually still passes, which
+/// settles a proposal without a scan.
+#[derive(Clone, Copy, Debug)]
+struct Witness {
+    pos: u32,
+    coef_ns: i64,
+    coef_const: i64,
+}
+
+impl Witness {
+    #[inline(always)]
+    fn swap(&mut self, removed: (u32, i64), added: (u32, i64)) {
+        if removed.0 < self.pos {
+            self.coef_const += 1;
+            self.coef_ns -= removed.1;
+        }
+        if added.0 < self.pos {
+            self.coef_const -= 1;
+            self.coef_ns += added.1;
+        }
+    }
+}
+
 /// Positions moved at once when a chunk shifts.
 const SHIFT_LANES: usize = 8;
 
@@ -205,6 +230,7 @@ struct SampleChunks {
     /// Sum of the ranks of all positions.
     ns: i64,
     hash: u64,
+    witness: Option<Witness>,
 }
 
 impl SampleChunks {
@@ -223,6 +249,7 @@ impl SampleChunks {
             sums: vec![0; n_chunks],
             ns: 0,
             hash: 0,
+            witness: None,
         };
         let mut rest = sample;
         for c in 0..n_chunks {
@@ -575,27 +602,6 @@ impl EsRulerCompat {
         let nk_diff = (n - k) as i64;
         let ranks = self.ranks.as_slice();
 
-        // A position whose prefix scored above the bound before. Its prefix
-        // is updated with every swap and usually still passes.
-        struct Witness {
-            pos: u32,
-            coef_ns: i64,
-            coef_const: i64,
-        }
-        impl Witness {
-            #[inline(always)]
-            fn swap(&mut self, removed: (u32, i64), added: (u32, i64)) {
-                if removed.0 < self.pos {
-                    self.coef_const += 1;
-                    self.coef_ns -= removed.1;
-                }
-                if added.0 < self.pos {
-                    self.coef_const -= 1;
-                    self.coef_ns += added.1;
-                }
-            }
-        }
-        let mut witness: Option<Witness> = None;
         let members = UniformRange::new(0, k - 1);
         let positions = UniformRange::new(0, n - 1);
 
@@ -625,14 +631,14 @@ impl EsRulerCompat {
             let new_part = (new_chunk, new_rank, self.gene_hashes[new_pos as usize]);
             sample.retotal(old_part, new_part);
 
-            witness = witness.filter(|w| w.pos != old_pos);
-            if let Some(w) = &mut witness {
+            sample.witness = sample.witness.filter(|w| w.pos != old_pos);
+            if let Some(w) = &mut sample.witness {
                 w.swap((old_pos, old_rank), (new_pos, new_rank));
             }
 
             let strictly = sample.hash <= bound.hash;
             let above_bound = BoundTest::new(sample.ns, nk_diff, bound.score, strictly);
-            if let Some(w) = &witness
+            if let Some(w) = &sample.witness
                 && above_bound.passes(w.coef_ns, w.coef_const)
             {
                 moves += 1;
@@ -673,7 +679,7 @@ impl EsRulerCompat {
             }
 
             if found.is_some() {
-                witness = found;
+                sample.witness = found;
                 moves += 1;
                 continue;
             }
@@ -682,8 +688,7 @@ impl EsRulerCompat {
             sample.remove(new_chunk, new_offset);
             sample.insert(old_chunk, old_offset, old_pos);
             sample.retotal(new_part, old_part);
-            witness = witness.filter(|w| w.pos != new_pos);
-            if let Some(w) = &mut witness {
+            if let Some(w) = &mut sample.witness {
                 w.swap((new_pos, new_rank), (old_pos, old_rank));
             }
         }
