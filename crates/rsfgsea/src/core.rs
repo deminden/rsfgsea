@@ -1,3 +1,4 @@
+use crate::algo_support::cmp_numbers;
 use crate::keyword::keyword_enum;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -295,12 +296,7 @@ impl RankedList {
     pub fn new(genes: Vec<String>, scores: Vec<f64>) -> Self {
         // Enforce sorting by score descending
         let mut indices: Vec<usize> = (0..genes.len()).collect();
-        indices.sort_by(|&a, &b| {
-            scores[b]
-                .partial_cmp(&scores[a])
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.cmp(&b))
-        });
+        indices.sort_by(|&a, &b| cmp_numbers(scores[b], scores[a]).then_with(|| a.cmp(&b)));
 
         let sorted_genes = indices.iter().map(|&i| genes[i].clone()).collect();
         let sorted_scores = indices.iter().map(|&i| scores[i]).collect();
@@ -317,6 +313,23 @@ impl RankedList {
 
     pub fn is_empty(&self) -> bool {
         self.genes.is_empty()
+    }
+
+    /// Tell why these scores cannot be turned into ranks, if they cannot.
+    ///
+    /// fgsea stops on non-finite scores as well. Scaling them would give zero
+    /// ranks and so an unweighted analysis without any warning.
+    pub(crate) fn check(&self, gsea_param: f64) -> Result<(), String> {
+        if self.scores.iter().any(|score| !score.is_finite()) {
+            return Err("ranking scores must be finite.".to_string());
+        }
+        let sum: f64 = self.scores.iter().map(|s| s.abs().powf(gsea_param)).sum();
+        if sum != 0.0 && !((1_i64 << 30) as f64 / sum).is_normal() {
+            return Err(format!(
+                "ranking scores raised to gseaParam {gsea_param} are too large or too small to scale."
+            ));
+        }
+        Ok(())
     }
 
     pub fn prepare(&self, gsea_param: f64) -> (Vec<f64>, Vec<i64>, i64) {

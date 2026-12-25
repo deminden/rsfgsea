@@ -78,8 +78,6 @@ results = rsfgseapy.run_gsea_py(
     ranks={"TP53": 3.1, "MYC": 2.8, "ACTB": -1.2},
     gmt_path="pathways.gmt",
     method="decor",
-    mode="simple",
-    nperm=10000,
     decor_cache="cache/pathways.decor.tsv",
     decor_expression="data/expression.tsv",
 )
@@ -210,7 +208,9 @@ Practical rule:
 - leave `seed=None` for a fresh random run, or set `seed=<int>` for reproducibility
 - light users: keep `nperm=None`
 - use `nPermSimple` to tune the default wrapper behavior
-- only set `nperm` when you deliberately want fixed-permutation simple execution
+- only set `nperm` when you deliberately want fixed-permutation simple execution; the smallest
+  p-value is then about `1 / (nperm + 1)` and all p-values change. See
+  [when to use it](https://github.com/deminden/rsfgsea/blob/main/docs/algorithms.md#simple-mode)
 - for CPU/GPU or R/GPU comparisons, prefer `nPermSimple=100000` as a practical
   baseline; use `10000` only as a smoke tier and `1000000` for final
   tail/stress checks when runtime allows

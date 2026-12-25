@@ -34,7 +34,11 @@ impl<'py> FromPyObject<'_, 'py> for Ranks {
         let mut scores = Vec::with_capacity(ranks.len());
         for (gene, score) in ranks.iter() {
             genes.push(gene.extract()?);
-            scores.push(score.extract()?);
+            let score: f64 = score.extract()?;
+            if !score.is_finite() {
+                return Err(value_error("ranks scores must be finite."));
+            }
+            scores.push(score);
         }
         Ok(Self(RankedList::new(genes, scores)))
     }

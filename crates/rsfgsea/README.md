@@ -32,7 +32,7 @@ Library:
 
 ```toml
 [dependencies]
-rsfgsea = "0.5.0"
+rsfgsea = "0.5.1"
 ```
 
 CLI:

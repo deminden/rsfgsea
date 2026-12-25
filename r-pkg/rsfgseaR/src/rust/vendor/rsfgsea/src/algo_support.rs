@@ -1,7 +1,17 @@
 use crate::core::{EnrichmentResult, Pathway, RankedList, ScoreType};
 use special::Gamma;
 use statrs::distribution::{Beta, ContinuousCDF};
+use std::cmp::Ordering;
 use std::collections::HashMap;
+
+/// Order numbers totally: `-0.0` equals `0.0`, and NaN goes to an end.
+///
+/// `partial_cmp(..).unwrap_or(Equal)` is not an order once a NaN shows up, and
+/// the standard sort may panic on that.
+pub(crate) fn cmp_numbers(a: f64, b: f64) -> Ordering {
+    // Adding zero turns -0.0 into 0.0 and leaves every other number alone.
+    (a + 0.0).total_cmp(&(b + 0.0))
+}
 
 pub(crate) fn build_gene_index(ranks: &RankedList) -> HashMap<String, usize> {
     ranks
@@ -229,7 +239,7 @@ pub(crate) fn apply_bh_adjustment(results: &mut [EnrichmentResult]) {
     let mut indices: Vec<usize> = (0..results.len())
         .filter(|&i| results[i].p_value.is_finite())
         .collect();
-    indices.sort_by(|&a, &b| results[a].p_value.partial_cmp(&results[b].p_value).unwrap());
+    indices.sort_by(|&a, &b| cmp_numbers(results[a].p_value, results[b].p_value));
 
     let m = results.len() as f64;
     let mut prev_padj = 1.0;
@@ -239,5 +249,31 @@ pub(crate) fn apply_bh_adjustment(results: &mut [EnrichmentResult]) {
         let padj = (p * m / (i + 1) as f64).min(prev_padj).min(1.0);
         results[idx].padj = Some(padj);
         prev_padj = padj;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cmp_numbers;
+    use std::cmp::Ordering;
+
+    #[test]
+    fn numbers_are_totally_ordered() {
+        let nan = f64::NAN;
+        let ascending = [
+            f64::NEG_INFINITY,
+            -1.0,
+            0.0,
+            1e-300,
+            1.0,
+            f64::INFINITY,
+            nan,
+        ];
+        for (i, &a) in ascending.iter().enumerate() {
+            for (j, &b) in ascending.iter().enumerate() {
+                assert_eq!(cmp_numbers(a, b), i.cmp(&j), "{a} {b}");
+            }
+        }
+        assert_eq!(cmp_numbers(-0.0, 0.0), Ordering::Equal);
     }
 }

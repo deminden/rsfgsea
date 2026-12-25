@@ -8,7 +8,8 @@ Current public entrypoints:
 
 - `fgsea(..., method = "decor")` for CPU redundancy-aware decor execution; set `nperm` for fixed-permutation simple runs, or omit it/use `mode = "multilevel"` for decor multilevel refinement
 - `fgsea()` for classic wrapper-style execution
-- `fgseaSimple()` for fixed-permutation simple mode
+- `fgseaSimple()` for fixed-permutation simple mode; it cannot return a p-value below about
+  `1 / (nperm + 1)`, see [when to use it](https://github.com/deminden/rsfgsea/blob/main/docs/algorithms.md#simple-mode)
 - `fgseaMultilevel()` for multilevel refinement
 - `fgsea(..., mode = "blitz")` for native blitzGSEA-compatible execution
 - `readRanks()` for ranked-list files
@@ -59,8 +60,6 @@ res <- fgsea(
   pathways = pathways,
   stats = stats,
   method = "decor",
-  mode = "simple",
-  nperm = 10000L,
   decor.cache = "cache/pathways.decor.tsv",
   decor.expression = "data/expression.tsv"
 )
@@ -98,7 +97,6 @@ Classic CLI-style file workflow:
 res <- fgsea(
   pathways = "pathways.gmt",
   stats = "ranks.rnk",
-  mode = "simple",
   nPermSimple = 100000L,
   output = "results.tsv"
 )

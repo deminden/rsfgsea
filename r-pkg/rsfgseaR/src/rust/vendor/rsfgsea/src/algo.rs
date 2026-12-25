@@ -171,6 +171,16 @@ fn fast_nonexact_simple_enabled() -> bool {
 }
 
 /// Run fgsea-compatible preranked GSEA on the CPU.
+///
+/// Uses the multilevel algorithm unless `options.multilevel` is off. See
+/// [`FgseaOptions::multilevel`] for the smallest p-value of each algorithm.
+///
+/// # Panics
+///
+/// Panics if a score is NaN or infinite. [`GseaRequest::run`] returns an error
+/// instead.
+///
+/// [`GseaRequest::run`]: crate::bindings::GseaRequest::run
 pub fn run_fgsea(
     ranks: &RankedList,
     pathways: &[Pathway],
@@ -184,6 +194,9 @@ pub fn run_fgsea(
         sample_kind,
         ..
     } = *options;
+    if let Err(message) = ranks.check(gsea_param) {
+        panic!("{message}");
+    }
     let seed = resolve_rng_seed(options.seed);
     let timing = timing_enabled();
     let total_start = Instant::now();

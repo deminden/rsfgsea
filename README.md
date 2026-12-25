@@ -34,8 +34,6 @@ implemented as threshold-rational decor with `tau=0.04` and `alpha=60`.
 ```bash
 rsfgsea \
     --method decor \
-    --mode simple \
-    --nperm 10000 \
     --ranks data/pearson_symbols.rnk \
     --gmt data/h.all.v2025.1.Hs.symbols.gmt \
     --output results.decor.tsv \
@@ -83,7 +81,7 @@ arguments still work but are deprecated. See the [changelog](./CHANGELOG.md) for
 Use the released version:
 ```toml
 [dependencies]
-rsfgsea = "0.5.0"
+rsfgsea = "0.5.1"
 ```
 
 Or use the repository directly:
@@ -142,7 +140,9 @@ How to think about `nPermSimple` vs `nperm`:
 
 - `nPermSimple` is the normal simple-stage permutation count used by wrapper mode.
 - `nperm` is an explicit override that forces wrapper mode into fixed-permutation simple behavior.
-- Leave `nperm=None` unless you intentionally want simple mode.
+- Leave `nperm=None` unless you intentionally want simple mode. Simple mode cannot return a p-value
+  below about `1 / (nperm + 1)`, so p-values change when you switch. See
+  [when to use it](./docs/algorithms.md#simple-mode).
 - Change `nPermSimple` when you want to tune the default wrapper-stage screening budget.
 
 Default fgsea-style parameters in this project interfaces:

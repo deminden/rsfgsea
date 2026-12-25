@@ -102,12 +102,22 @@ Use it when:
 
 - you want predictable runtime
 - you do not need very small p-values
-- you are comparing against fixed-permutation reference runs
+- you are reproducing an analysis that used a fixed number of permutations
 
-Tradeoff:
+Limit:
 
-- simple mode is easier to reason about
-- but it can be inefficient or low-resolution for very small p-values
+- the p-value is `(extreme permutations + 1) / (permutations of the same sign + 1)`, so it cannot fall
+  below about `1 / (n_perm + 1)`, however strong the enrichment is
+- with 1,000 permutations, every strongly enriched pathway gets a p-value near 0.001 to 0.002, and the
+  adjusted p-values are limited in the same way
+
+Multilevel is the default in every interface. Simple mode runs only when you ask for it: `--mode simple`
+or `--nperm` in the CLI, `mode="simple"` or `nperm` in Python and R, `fgseaSimple()` in R, and
+`multilevel: false` in Rust. The deprecated Rust functions keep what they did: `fgsea` with `Some(nperm)`
+runs simple mode.
+
+Switching between the two changes p-values, adjusted p-values and which pathways pass a cutoff. Name the
+mode when you publish, and keep the mode when you need to reproduce published numbers.
 
 ### Multilevel Mode
 
@@ -123,6 +133,31 @@ Key parameter:
 - `sampleSize`
 
 This is the multilevel sampling parameter and should stay aligned across comparisons if you care about parity.
+
+### Genes With Zero Scores
+
+A gene set is scored by the share of `|score|^gseaParam` that its genes add at each step. If all its genes
+have a score of zero, that sum is zero and the share is undefined. `rsfgsea` then counts all genes of the
+set equally, which is what they tend to when equal scores shrink to zero. The same rule holds for the
+observed score, the simple stage and the multilevel stage, on CPU and GPU. Multilevel scales scores to
+integers, so a score far smaller than the others also becomes zero there.
+
+R `fgsea` uses the same rule for the observed score and the simple stage, but not in its multilevel stage.
+There a zero-sum set compares as equal to every other set, so the order is not consistent and the p-values
+depend on how the sort meets those sets. This was checked with `fgsea` 1.38.0 (Bioconductor 3.23, R 4.6.2)
+and seeds 1 to 200. Median p-values of a pathway with the top 3 of 100 genes, `nPermSimple=100`:
+
+| Ranked list | Exact | `rsfgsea` 0.5.1 | R `fgsea` 1.38.0 |
+| :--- | ---: | ---: | ---: |
+| 100 distinct scores, none zero | 1.22e-5 | 1.27e-5 | 1.27e-5 |
+| 47 scores of 7000, 53 zeros | 0.0104 | 0.0104 | 0.294 |
+| 20 to 1, then 80 zeros | 0.0324 | 0.0308 | 1 |
+| 5 scores near 1e12, 95 below 1 | 0.0539 | 0.0529 | 1 |
+
+The first list gives the same p-value as R for every seed. P-values can differ from R only when a random set
+of the pathway's size can have only zero scores after scaling. That needs at least as many such genes as the
+pathway has, and it is likely only for small pathways or lists that are mostly zeros. ES and NES are the same
+as in R in all four cases.
 
 ## Blitz Mode
 

@@ -1,6 +1,7 @@
 //! Prepare the ranked signature and match pathways to it.
 
 use super::compat::{PythonIntSet, PythonStringSet, numpy_pairwise_sum};
+use crate::algo_support::cmp_numbers;
 use crate::core::{Pathway, RankedList};
 use std::collections::{HashMap, HashSet};
 
@@ -29,11 +30,7 @@ pub(super) fn prepare_signature(ranks: &RankedList, center: bool) -> BlitzSignat
         .enumerate()
         .map(|(idx, (gene, score))| (idx, gene, score))
         .collect::<Vec<_>>();
-    rows.sort_by(|a, b| {
-        b.2.partial_cmp(&a.2)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
-    });
+    rows.sort_by(|a, b| cmp_numbers(b.2, a.2).then_with(|| a.0.cmp(&b.0)));
 
     let mut genes = Vec::new();
     let mut scores = Vec::new();

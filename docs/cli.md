@@ -76,6 +76,8 @@ GMT:
 `--mode simple`
 
 - fixed-permutation simple mode only
+- cannot return a p-value below about `1 / (permutations + 1)`; see
+  [when to use it](./algorithms.md#simple-mode)
 
 `--mode multilevel`
 
@@ -104,7 +106,8 @@ GMT:
 `--nperm`
 
 - wrapper override
-- in `--mode fgsea`, this forces simple-mode execution
+- in `--mode fgsea`, this forces simple-mode execution, which limits the smallest p-value to about
+  `1 / (nperm + 1)`
 
 `--sampleSize`
 
@@ -188,8 +191,6 @@ rsfgsea \
   --gmt data/pathways.gmt \
   --output results.decor.tsv \
   --method decor \
-  --mode simple \
-  --nperm 10000 \
   --decor-cache cache/pathways.decor.tsv \
   --decor-expression data/expression.tsv
 ```
@@ -202,8 +203,6 @@ rsfgsea \
   --gmt data/pathways.gmt \
   --output results.decor.tsv \
   --method decor \
-  --mode simple \
-  --nperm 10000 \
   --decor-cache cache/pathways.decor.tsv \
   --decor-expression data/expression.tsv \
   --decor-preset specific
@@ -217,8 +216,6 @@ rsfgsea \
   --gmt data/pathways.gmt \
   --output results.decor.tsv \
   --method decor \
-  --mode simple \
-  --nperm 10000 \
   --decor-cache cache/pathways.decor.tsv \
   --decor-expression data/expression.tsv \
   --decor-stringency 75
@@ -232,8 +229,6 @@ rsfgsea \
   --gmt data/pathways.gmt \
   --output results.decor.tsv \
   --method decor \
-  --mode simple \
-  --nperm 10000 \
   --decor-cache cache/pathways.decor.tsv
 ```
 

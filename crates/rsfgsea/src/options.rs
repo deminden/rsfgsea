@@ -18,7 +18,12 @@ use crate::rng_compat::RSampleKind;
 pub struct FgseaOptions {
     /// Permutations in the simple stage.
     pub n_perm: usize,
-    /// Refine small p-values with the multilevel algorithm. Off gives fgseaSimple.
+    /// Refine small p-values with the multilevel algorithm. On by default.
+    ///
+    /// Off gives fgseaSimple. It counts `n_perm` random sets, so it cannot
+    /// return a p-value below about `1 / (n_perm + 1)`, however strong the
+    /// enrichment is. Turning this on or off changes p-values that were
+    /// published with the other setting.
     pub multilevel: bool,
     /// Random seed. `None` draws a fresh one.
     pub seed: Option<u64>,

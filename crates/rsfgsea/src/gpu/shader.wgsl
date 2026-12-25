@@ -34,9 +34,10 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         sum_weights += abs_scores[idx];
     }
 
-    if (sum_weights == 0.0) {
-        results[batch_idx] = GpuResult(0.0, 0);
-        return;
+    // Hits without any weight count equally, as on the CPU path.
+    let unweighted = sum_weights == 0.0;
+    if (unweighted) {
+        sum_weights = params.k;
     }
 
     var curr_max: f32 = 0.0;
@@ -48,7 +49,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     for (var j: u32 = 0; j < k; j++) {
         let hit_idx = subsets_indices[start_offset + j];
         let prev_p_hit = curr_sum_weight / sum_weights;
-        curr_sum_weight += abs_scores[hit_idx];
+        curr_sum_weight += select(abs_scores[hit_idx], 1.0, unweighted);
         
         let p_hit = curr_sum_weight / sum_weights;
         let p_miss = (f32(hit_idx) - f32(j)) / n_miss;
