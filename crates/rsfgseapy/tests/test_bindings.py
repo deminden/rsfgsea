@@ -374,3 +374,36 @@ def test_tied_genes_keep_the_order_of_the_ranks(tmp_path: Path) -> None:
 
     assert row["es"] == 1.0
     assert row["leading_edge"] == first
+
+
+def test_default_mode_is_multilevel(tmp_path: Path) -> None:
+    gmt_path = tmp_path / "top.gmt"
+    genes = [f"g{i}" for i in range(500)]
+    gmt_path.write_text("TOP\tdesc\t" + "\t".join(genes[:20]) + "\n", encoding="utf-8")
+    ranks = {gene: 250.5 - i for i, gene in enumerate(genes)}
+
+    def p_value(**options: object) -> float:
+        rows = rsfgseapy.run_gsea_py(ranks, str(gmt_path), nPermSimple=200, seed=1, **options)
+        return rows[0]["pval"]
+
+    assert p_value() < 1e-10
+    assert p_value() == p_value(mode="multilevel")
+    assert p_value(mode="simple") > 1 / 201 - 1e-12
+    assert p_value(nperm=200) > 1 / 201 - 1e-12
+
+
+def test_zero_scores_do_not_stop_multilevel_runs(tmp_path: Path) -> None:
+    gmt_path = tmp_path / "top.gmt"
+    genes = [f"g{i:04d}" for i in range(100)]
+    gmt_path.write_text("TOP\tdesc\t" + "\t".join(genes[:3]) + "\n", encoding="utf-8")
+    ranks = {gene: max(20.0 - i, 0.0) for i, gene in enumerate(genes)}
+    for seed in range(20):
+        rows = rsfgseapy.run_gsea_py(ranks, str(gmt_path), nPermSimple=100, minSize=2, seed=seed)
+        assert rows[0]["pval"] < 0.2
+
+
+@pytest.mark.parametrize("score", [float("nan"), float("inf")])
+def test_non_finite_scores_are_rejected(tmp_path: Path, score: float) -> None:
+    gmt_path = write_gmt(tmp_path)
+    with pytest.raises(ValueError, match="must be finite"):
+        rsfgseapy.run_gsea_py({"g1": 1.0, "g2": score, "g3": -1.0}, str(gmt_path))

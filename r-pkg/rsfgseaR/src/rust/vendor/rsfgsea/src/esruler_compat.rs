@@ -15,7 +15,14 @@ pub fn beta_mean_log(a: usize, b: usize) -> f64 {
     s
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A point of the running sum: `coef_ns / ns - coef_const / diff`.
+///
+/// `ns` is the summed rank of a gene set and `diff` the number of genes outside
+/// it. Both must be positive for the value to exist. A set whose ranks are all
+/// zero has no `ns` of its own: [`score_sample`] weights its genes equally and
+/// stores the set size instead. fgsea's C++ keeps `ns = 0`, which compares
+/// equal to every other score and leaves its sort without a valid order.
+#[derive(Clone, Copy, Debug)]
 pub struct Score {
     pub ns: i64,
     pub coef_ns: i64,
@@ -24,16 +31,14 @@ pub struct Score {
 }
 
 impl Score {
-    pub fn compare_raw(self, other: Self) -> i128 {
-        let (s_ns, s_diff) = (self.ns as i128, self.diff as i128);
-        let gaps = other.coef_const as i128 - self.coef_const as i128;
-        let p1 = self.coef_ns as i128 * s_diff + s_ns * gaps;
-        let q1 = s_ns * s_diff;
-        p1 * other.ns as i128 - other.coef_ns as i128 * q1
-    }
-
-    pub fn lt_cpp(self, other: Self) -> bool {
-        self.compare_raw(other) < 0
+    /// The value times `diff`, as a numerator and a positive denominator.
+    ///
+    /// `ns = 0` never comes from a sample. Reading it as "no weight collected"
+    /// keeps the order total for every score that can be written down.
+    #[inline(always)]
+    fn fraction(self) -> (i64, i64) {
+        let ns = self.ns.max(1);
+        (self.coef_ns * self.diff - ns * self.coef_const, ns)
     }
 
     pub fn max_ns() -> i64 {
@@ -42,8 +47,20 @@ impl Score {
 }
 
 impl Ord for Score {
+    #[inline(always)]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.compare_raw(*other).cmp(&0)
+        // Every field stays below 2^31, so all products fit in 124 bits.
+        let ((a, a_ns), (b, b_ns)) = (self.fraction(), other.fraction());
+        let (a, b) = (
+            i128::from(a) * i128::from(b_ns),
+            i128::from(b) * i128::from(a_ns),
+        );
+        // Samples share `diff`. Only a score given as a number has another one.
+        if self.diff == other.diff {
+            a.cmp(&b)
+        } else {
+            (a * i128::from(other.diff)).cmp(&(b * i128::from(self.diff)))
+        }
     }
 }
 
@@ -53,45 +70,41 @@ impl PartialOrd for Score {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Equal values are equal, even when their fields differ, as for 1/2 and 2/4.
+impl PartialEq for Score {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Score {}
+
+/// A scored sample. The hash of its genes orders samples with equal scores,
+/// like C++'s `std::pair<score_t, hash_t>`.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Gsea {
     pub score: Score,
     pub hash: u64,
 }
 
-impl Gsea {
-    // Match std::pair<score_t, hash_t> comparison semantics from C++:
-    // a < b iff (a.score < b.score) || (!(b.score < a.score) && a.hash < b.hash)
-    pub fn lt_cpp(self, other: Self) -> bool {
-        if self.score.lt_cpp(other.score) {
-            true
-        } else if other.score.lt_cpp(self.score) {
-            false
-        } else {
-            self.hash < other.hash
-        }
-    }
-
-    pub fn ge_cpp(self, other: Self) -> bool {
-        !self.lt_cpp(other)
-    }
-
-    pub fn le_cpp(self, other: Self) -> bool {
-        !other.lt_cpp(self)
-    }
-
-    pub fn cmp_cpp(self, other: Self) -> std::cmp::Ordering {
-        self.score
-            .cmp(&other.score)
-            .then(self.hash.cmp(&other.hash))
+/// Score the peak above zero of a sample, and tell whether its enrichment
+/// score, the largest deviation in either direction, is non-negative.
+///
+/// If all ranks of the sample are zero, its genes count equally. This is the
+/// limit of equal weights going to zero. The observed score
+/// (`calculate_es_fgsea`) and the simple permutations follow the same rule.
+fn score_sample(ranks: &[i64], sample: &[u32]) -> (Score, bool) {
+    let ns: i64 = sample.iter().map(|&pos| ranks[pos as usize]).sum();
+    if ns == 0 {
+        score_walk(ranks.len(), sample, sample.len() as i64, |_| 1)
+    } else {
+        score_walk(ranks.len(), sample, ns, |pos| ranks[pos as usize])
     }
 }
 
-/// Score the peak above zero of a sample, and tell whether its enrichment
-/// score, the largest deviation in either direction, is non-negative.
-fn score_sample(ranks: &[i64], sample: &[u32]) -> (Score, bool) {
-    let diff = (ranks.len() - sample.len()) as i64;
-    let ns: i64 = sample.iter().map(|&pos| ranks[pos as usize]).sum();
+#[inline(always)]
+fn score_walk(n: usize, sample: &[u32], ns: i64, weight: impl Fn(u32) -> i64) -> (Score, bool) {
+    let diff = (n - sample.len()) as i64;
     let mut peak = Score {
         ns,
         coef_ns: 0,
@@ -106,7 +119,7 @@ fn score_sample(ranks: &[i64], sample: &[u32]) -> (Score, bool) {
     for (i, &pos) in sample.iter().enumerate() {
         let misses = i64::from(pos) - i as i64;
         let before = coef_ns * diff - ns * misses;
-        coef_ns += ranks[pos as usize];
+        coef_ns += weight(pos);
         let running = coef_ns * diff - ns * misses;
         for value in [before, running] {
             if value.abs() > deviation.abs() {
@@ -139,19 +152,17 @@ impl BoundTest {
     /// genes every product here fits in an `i64`.
     #[inline(always)]
     fn new(ns: i64, diff: i64, bound: Score, strictly: bool) -> Self {
-        debug_assert!(ns >= 0 && bound.ns >= 0 && bound.coef_ns >= 0);
+        debug_assert!(ns > 0 && bound.coef_ns >= 0);
+        debug_assert!(diff > 0 && diff == bound.diff);
         debug_assert!(ns < 1 << 31 && diff < 1 << 31 && bound.ns < 1 << 31);
-        let limit = if bound.ns == 0 {
-            // Every score compares equal to a bound without weight.
-            if strictly { i64::MAX } else { i64::MIN }
-        } else {
-            let (bound_ns, bound_coef) = (bound.ns as u64, bound.coef_ns as u64);
-            let scaled = (ns * diff) as u64;
-            let rest = scaled % bound_ns * bound_coef;
-            let floor = (scaled / bound_ns * bound_coef + rest / bound_ns) as i64;
-            let on_bound_passes = !strictly && rest.is_multiple_of(bound_ns);
-            floor - i64::from(on_bound_passes) - ns * bound.coef_const
-        };
+        // Not a debug assertion, as it also saves the checks of the divisions.
+        assert!(bound.ns > 0, "a bound without weight has no value");
+        let (bound_ns, bound_coef) = (bound.ns as u64, bound.coef_ns as u64);
+        let scaled = (ns * diff) as u64;
+        let rest = scaled % bound_ns * bound_coef;
+        let floor = (scaled / bound_ns * bound_coef + rest / bound_ns) as i64;
+        let on_bound_passes = !strictly && rest.is_multiple_of(bound_ns);
+        let limit = floor - i64::from(on_bound_passes) - ns * bound.coef_const;
         Self { ns, diff, limit }
     }
 
@@ -354,6 +365,66 @@ impl SampleChunks {
         self.lens[c] = len + 1;
     }
 
+    /// Search for the first prefix that passes, skipping chunks that cannot.
+    #[inline(always)]
+    fn find_witness(
+        &self,
+        layout: &ChunkLayout,
+        ranks: &[i64],
+        above_bound: BoundTest,
+    ) -> Option<Witness> {
+        let mut coef_const = 0_i64;
+        let mut coef_ns = 0_i64;
+        let mut next = 0_i64;
+        for (c, (&end, &sum)) in layout.ends.iter().zip(&self.sums).enumerate() {
+            let end = i64::from(end);
+            // Even with all its hits up front the chunk may stay below.
+            if !above_bound.passes(coef_ns + sum, coef_const) {
+                coef_ns += sum;
+                coef_const += end - next - self.lens[c] as i64;
+                next = end;
+                continue;
+            }
+            for &pos in self.chunk(c) {
+                coef_ns += ranks[pos as usize];
+                coef_const += i64::from(pos) - next;
+                if above_bound.passes(coef_ns, coef_const) {
+                    return Some(Witness {
+                        pos,
+                        coef_ns,
+                        coef_const,
+                    });
+                }
+                next = i64::from(pos) + 1;
+            }
+            coef_const += end - next;
+            next = end;
+        }
+        None
+    }
+
+    /// Search a sample whose ranks are all zero for a prefix that passes.
+    ///
+    /// Its genes count equally, as in [`score_sample`], so the stored sums are
+    /// of no use here. The witness still records them: zero up to any position.
+    #[cold]
+    fn find_unweighted(&self, diff: i64, bound: Score, strictly: bool) -> Option<Witness> {
+        let k = self.lens.iter().sum::<usize>() as i64;
+        let above_bound = BoundTest::new(k, diff, bound, strictly);
+        let positions = (0..self.lens.len()).flat_map(|c| self.chunk(c));
+        for (hits, &pos) in (0..).zip(positions) {
+            let misses = i64::from(pos) - hits;
+            if above_bound.passes(hits + 1, misses) {
+                return Some(Witness {
+                    pos,
+                    coef_ns: 0,
+                    coef_const: misses,
+                });
+            }
+        }
+        None
+    }
+
     #[cold]
     fn widen(&mut self) {
         let stride = self.stride * 2;
@@ -414,25 +485,19 @@ impl EsRulerCompat {
             let hash = self.calc_hash(sample);
             stats.push((Gsea { score, hash }, is_positive, sample_id));
         }
-        stats.sort_by(|a, b| {
-            a.0.cmp_cpp(b.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-        });
+        stats.sort();
 
         let central_value = stats[self.sample_size / 2].0;
         let mut start_from = 0usize;
         for (i, s) in stats.iter().enumerate() {
-            if s.0.ge_cpp(central_value) {
+            if s.0 >= central_value {
                 start_from = i;
                 break;
             }
         }
 
         if start_from == 0 {
-            while start_from < self.sample_size
-                && stats[start_from].0.cmp_cpp(stats[0].0) == std::cmp::Ordering::Equal
-            {
+            while start_from < self.sample_size && stats[start_from].0 == stats[0].0 {
                 start_from += 1;
             }
         }
@@ -571,7 +636,7 @@ impl EsRulerCompat {
         let mut adj_log_pval = 0.0;
 
         for lvl in &self.levels {
-            if es.le_cpp(lvl.bound) {
+            if es <= lvl.bound {
                 let mut cnt_last = 0usize;
                 let mut cnt_positive = 0usize;
                 for &(_, is_positive) in &lvl.high_scores {
@@ -579,7 +644,7 @@ impl EsRulerCompat {
                     cnt_positive += is_positive as usize;
                 }
                 for &(x, is_positive) in &lvl.low_scores {
-                    if x.ge_cpp(es) {
+                    if x >= es {
                         cnt_last += 1;
                         cnt_positive += is_positive as usize;
                     }
@@ -603,7 +668,7 @@ impl EsRulerCompat {
         let mut cnt_last = 0usize;
         let mut cnt_positive = 0usize;
         for &(x, is_positive) in &last.high_scores {
-            if x.ge_cpp(es) {
+            if x >= es {
                 cnt_last += 1;
                 cnt_positive += is_positive as usize;
             }
@@ -670,44 +735,16 @@ impl EsRulerCompat {
             witness.swap((old_pos, old_rank), (new_pos, new_rank));
 
             let strictly = sample.hash <= bound.hash;
-            let above_bound = BoundTest::new(sample.ns, nk_diff, bound.score, strictly);
-            if above_bound.passes(sample.witness.coef_ns, sample.witness.coef_const) {
-                moves += 1;
-                continue;
-            }
-
-            let mut coef_const = 0_i64;
-            let mut coef_ns = 0_i64;
-            let mut next = 0_i64;
-            let mut found = None;
-            for (c, (&end, &sum)) in layout.ends.iter().zip(&sample.sums).enumerate() {
-                let end = i64::from(end);
-                // Even with all its hits up front the chunk may stay below.
-                if !above_bound.passes(coef_ns + sum, coef_const) {
-                    coef_ns += sum;
-                    coef_const += end - next - sample.lens[c] as i64;
-                    next = end;
+            let found = if sample.ns == 0 {
+                sample.find_unweighted(nk_diff, bound.score, strictly)
+            } else {
+                let above_bound = BoundTest::new(sample.ns, nk_diff, bound.score, strictly);
+                if above_bound.passes(sample.witness.coef_ns, sample.witness.coef_const) {
+                    moves += 1;
                     continue;
                 }
-                for &pos in sample.chunk(c) {
-                    coef_ns += ranks[pos as usize];
-                    coef_const += i64::from(pos) - next;
-                    if above_bound.passes(coef_ns, coef_const) {
-                        found = Some(Witness {
-                            pos,
-                            coef_ns,
-                            coef_const,
-                        });
-                        break;
-                    }
-                    next = i64::from(pos) + 1;
-                }
-                if found.is_some() {
-                    break;
-                }
-                coef_const += end - next;
-                next = end;
-            }
+                sample.find_witness(layout, ranks, above_bound)
+            };
 
             if let Some(found) = found {
                 sample.witness = found;
@@ -728,28 +765,267 @@ impl EsRulerCompat {
 }
 
 #[cfg(test)]
-mod compare_raw_tests {
-    use super::{BoundTest, ChunkLayout, SampleChunks, Score};
-    use crate::rng_compat::Mt19937Compat;
+mod tests {
+    use super::*;
+    use std::cmp::Ordering;
 
-    fn compare_raw_reference(a: Score, b: Score) -> i128 {
-        let p1 = a.coef_ns as i128 * a.diff as i128
-            + a.ns as i128 * (b.coef_const as i128 - a.coef_const as i128);
-        let q1 = a.ns as i128 * a.diff as i128;
-        let p2 = b.coef_ns as i128;
-        let q2 = b.ns as i128;
-        p1 * q2 - p2 * q1
+    /// Rank profiles with ties and zeros, so that some sets sum to zero.
+    fn zero_heavy_ranks(n: usize, rng: &mut Mt19937Compat) -> Vec<i64> {
+        let zero_share = 2 + rng.next_u32() % 7;
+        (0..n)
+            .map(|_| {
+                let zero = rng.next_u32() % 10 < zero_share;
+                if zero {
+                    0
+                } else {
+                    i64::from(rng.next_u32() % 4 + 1)
+                }
+            })
+            .collect()
     }
 
-    fn compare_raw_i64_reference(a: Score, b: Score) -> Option<i64> {
-        let delta_cc = b.coef_const.checked_sub(a.coef_const)?;
-        let t1 = a.coef_ns.checked_mul(a.diff)?;
-        let t2 = a.ns.checked_mul(delta_cc)?;
-        let p1 = t1.checked_add(t2)?;
-        let q1 = a.ns.checked_mul(a.diff)?;
-        let t3 = p1.checked_mul(b.ns)?;
-        let t4 = b.coef_ns.checked_mul(q1)?;
-        t3.checked_sub(t4)
+    fn random_sample(n: usize, k: usize, rng: &mut Mt19937Compat) -> Vec<u32> {
+        let mut sample: Vec<u32> = combination(0, n - 1, k, rng)
+            .into_iter()
+            .map(|pos| pos as u32)
+            .collect();
+        sample.sort_unstable();
+        sample
+    }
+
+    /// Every set of `k` positions out of `n`.
+    fn all_sets(n: u32, k: usize) -> Vec<Vec<u32>> {
+        let mut sets = vec![Vec::new()];
+        for _ in 0..k {
+            sets = sets
+                .into_iter()
+                .flat_map(|set: Vec<u32>| {
+                    let first = set.last().map_or(0, |&last| last + 1);
+                    (first..n).map(move |pos| [set.as_slice(), &[pos]].concat())
+                })
+                .collect();
+        }
+        sets
+    }
+
+    /// Check that `items` are totally ordered, equal values included.
+    fn assert_total_order<T: Ord + Copy + std::fmt::Debug>(items: &[T]) {
+        for &a in items {
+            assert_eq!(a.cmp(&a), Ordering::Equal);
+            for &b in items {
+                assert_eq!(a.cmp(&b), b.cmp(&a).reverse(), "{a:?} {b:?}");
+                assert_eq!(a == b, a.cmp(&b).is_eq());
+                for &c in items {
+                    if a <= b && b <= c {
+                        assert!(a <= c, "{a:?} {b:?} {c:?}");
+                    }
+                    if a == b && b == c {
+                        assert_eq!(a, c);
+                    }
+                    if a == b {
+                        assert_eq!(a.cmp(&c), b.cmp(&c), "{a:?} {b:?} {c:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scores_are_totally_ordered() {
+        let mut scores = Vec::new();
+        for ns in 0..4 {
+            for coef_ns in 0..=ns {
+                for diff in 1..4 {
+                    for coef_const in 0..=diff {
+                        scores.push(Score {
+                            ns,
+                            coef_ns,
+                            diff,
+                            coef_const,
+                        });
+                    }
+                }
+            }
+        }
+        assert_total_order(&scores);
+    }
+
+    #[test]
+    fn large_scores_are_totally_ordered() {
+        let mut rng = Mt19937Compat::new(3);
+        let mut near_limit = || i64::from(rng.next_u32() % 3) + (1 << 31) - 4;
+        let scores: Vec<Score> = (0..60)
+            .map(|_| {
+                let (ns, diff) = (near_limit(), near_limit());
+                Score {
+                    ns,
+                    coef_ns: near_limit().min(ns),
+                    diff,
+                    coef_const: near_limit().min(diff),
+                }
+            })
+            .collect();
+        assert_total_order(&scores);
+    }
+
+    #[test]
+    fn sampled_scores_are_totally_ordered() {
+        let mut rng = Mt19937Compat::new(21);
+        let mut zero_sums = 0;
+        for _ in 0..40 {
+            let n = 12 + rng.next_u32() as usize % 30;
+            let k = 1 + rng.next_u32() as usize % 5;
+            let ranks = zero_heavy_ranks(n, &mut rng);
+            let samples: Vec<Gsea> = (0..40)
+                .map(|_| {
+                    let sample = random_sample(n, k, &mut rng);
+                    zero_sums += usize::from(sample.iter().all(|&pos| ranks[pos as usize] == 0));
+                    Gsea {
+                        score: score_sample(&ranks, &sample).0,
+                        hash: u64::from(rng.next_u32() % 3),
+                    }
+                })
+                .collect();
+            assert_total_order(&samples);
+        }
+        assert!(zero_sums > 100);
+    }
+
+    #[test]
+    fn zero_sum_sets_score_like_equal_ranks() {
+        let zeros = vec![0; 9];
+        let equal = vec![7; 9];
+        for set in all_sets(9, 4) {
+            assert_eq!(score_sample(&zeros, &set), score_sample(&equal, &set));
+        }
+    }
+
+    /// The same proposals judged by scoring every sample from scratch.
+    fn perturbate_reference(
+        ruler: &EsRulerCompat,
+        sample: &mut Vec<u32>,
+        bound: Gsea,
+        rng: &mut Mt19937Compat,
+    ) -> i32 {
+        let k = ruler.pathway_size;
+        let members = UniformRange::new(0, k - 1);
+        let positions = UniformRange::new(0, ruler.ranks.len() - 1);
+        let mut moves = 0;
+        for _ in 0..((k as f64 * 0.1) as i32).max(1) {
+            let old = members.draw(rng);
+            let new_pos = positions.draw(rng) as u32;
+            if sample.contains(&new_pos) {
+                moves += i32::from(sample[old] == new_pos);
+                continue;
+            }
+            let mut proposal = sample.clone();
+            proposal[old] = new_pos;
+            proposal.sort_unstable();
+            let scored = Gsea {
+                score: score_sample(&ruler.ranks, &proposal).0,
+                hash: ruler.calc_hash(&proposal),
+            };
+            if scored > bound {
+                *sample = proposal;
+                moves += 1;
+            }
+        }
+        moves
+    }
+
+    #[test]
+    fn chunked_proposals_match_scoring_from_scratch() {
+        let mut rng = Mt19937Compat::new(5);
+        let (mut zero_sums, mut rejected) = (0, 0);
+        for round in 0..300 {
+            let n = 30 + rng.next_u32() as usize % 60;
+            let k = 1 + rng.next_u32() as usize % 25;
+            let ranks = zero_heavy_ranks(n, &mut rng);
+            let mut ruler = EsRulerCompat::new(ranks, 1, k, 1.0);
+            for hash in &mut ruler.gene_hashes {
+                *hash = u64::from(rng.next_u32());
+            }
+            let score = |sample: &[u32]| Gsea {
+                score: score_sample(&ruler.ranks, sample).0,
+                hash: ruler.calc_hash(sample),
+            };
+            let a = random_sample(n, k, &mut rng);
+            let b = random_sample(n, k, &mut rng);
+            let (bound, mut expected) = if score(&a) < score(&b) {
+                (score(&a), b)
+            } else {
+                (score(&b), a)
+            };
+            let layout = ChunkLayout::new(vec![n as u32 / 3, n as u32 / 2, n as u32]);
+            let mut chunks =
+                SampleChunks::new(&expected, &layout, &ruler.ranks, &ruler.gene_hashes);
+            let mut draws = Mt19937Compat::new(round);
+            let mut reference_draws = Mt19937Compat::new(round);
+            for _ in 0..60 {
+                let moves = ruler.perturbate(&layout, &mut chunks, bound, &mut draws);
+                let expected_moves =
+                    perturbate_reference(&ruler, &mut expected, bound, &mut reference_draws);
+                assert_eq!(moves, expected_moves);
+                let mut sample = Vec::new();
+                chunks.write_sample(&mut sample);
+                assert_eq!(sample, expected);
+                zero_sums += usize::from(chunks.ns == 0);
+                rejected += usize::from(moves == 0);
+            }
+        }
+        assert!(zero_sums > 500 && rejected > 500, "{zero_sums} {rejected}");
+    }
+
+    #[test]
+    fn small_p_values_match_enumeration() {
+        let profiles: [&[i64]; 5] = [
+            &[9, 8, 6, 5, 4, 3, 2, 2, 1, 1, 1, 1, 1],
+            &[5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[4, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 4],
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ];
+        let k = 4;
+        let sets = all_sets(13, k);
+        for ranks in profiles {
+            let scored: Vec<(Score, bool)> =
+                sets.iter().map(|set| score_sample(ranks, set)).collect();
+            let mut targets: Vec<Score> = scored.iter().map(|&(score, _)| score).collect();
+            targets.sort();
+            targets.dedup();
+            let rulers: Vec<EsRulerCompat> = (0..12)
+                .map(|seed| {
+                    let mut ruler = EsRulerCompat::new(ranks.to_vec(), 501, k, 1.0);
+                    ruler.extend(1.0, seed, 0.0);
+                    ruler
+                })
+                .collect();
+            for target in targets.into_iter().skip(1).step_by(5) {
+                let (numerator, unit) = target.fraction();
+                let es = numerator as f64 / unit as f64 / target.diff as f64;
+                for one_sided in [true, false] {
+                    let hits = scored
+                        .iter()
+                        .filter(|&&(score, positive)| score >= target && (one_sided || positive))
+                        .count();
+                    if hits == 0 {
+                        continue;
+                    }
+                    let exact = (hits as f64 / sets.len() as f64).ln();
+                    let estimate = rulers
+                        .iter()
+                        .map(|ruler| ruler.get_pvalue(es, one_sided).ln())
+                        .sum::<f64>()
+                        / rulers.len() as f64;
+                    assert!(
+                        (estimate - exact).abs() < 0.12,
+                        "{ranks:?} es {es}: {} instead of {}",
+                        estimate.exp(),
+                        exact.exp()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -796,8 +1072,8 @@ mod compare_raw_tests {
             // Small ranges make ties common, large ones reach the size limits.
             let max = if round % 2 == 0 { 6 } else { 1 << 30 };
             let score = |ns: i64, coef: i64, diff: i64, gaps: i64| Score {
-                ns,
-                coef_ns: coef.min(ns),
+                ns: ns + 1,
+                coef_ns: coef.min(ns + 1),
                 diff,
                 coef_const: gaps.min(diff),
             };
@@ -807,79 +1083,14 @@ mod compare_raw_tests {
                 let passes = BoundTest::new(probe.ns, probe.diff, bound, strictly)
                     .passes(probe.coef_ns, probe.coef_const);
                 let expected = if strictly {
-                    probe.compare_raw(bound) > 0
+                    probe > bound
                 } else {
-                    probe.compare_raw(bound) >= 0
+                    probe >= bound
                 };
                 assert_eq!(passes, expected, "{probe:?} {bound:?} {strictly}");
             }
-            ties += usize::from(probe.compare_raw(bound) == 0);
+            ties += usize::from(probe == bound);
         }
         assert!(ties > 1000);
-    }
-
-    #[test]
-    fn compare_raw_fast_path_small_values() {
-        let a = Score {
-            ns: 100,
-            coef_ns: 50,
-            diff: 90,
-            coef_const: 10,
-        };
-        let b = Score {
-            ns: 101,
-            coef_ns: 49,
-            diff: 89,
-            coef_const: 11,
-        };
-        let diff = a.compare_raw(b);
-        assert_eq!(
-            compare_raw_i64_reference(a, b),
-            Some(compare_raw_reference(a, b) as i64)
-        );
-        assert_eq!(diff, compare_raw_reference(a, b));
-    }
-
-    #[test]
-    fn compare_raw_i64_overflow_falls_back_to_i128() {
-        // Construct two Score values whose intermediate products in compare_raw
-        // exceed i64::MAX, forcing the i128 slow path.  With fields near 1e9 the
-        // product p1*q2 is on the order of 1e27, well above 2^63 ~ 9e18.
-        let a = Score {
-            ns: 1_000_000_000,
-            coef_ns: 999_999_999,
-            diff: 1_000_000_000,
-            coef_const: 500_000_000,
-        };
-        let b = Score {
-            ns: 1_000_000_001,
-            coef_ns: 999_999_998,
-            diff: 1_000_000_000,
-            coef_const: 500_000_001,
-        };
-
-        let diff = a.compare_raw(b);
-        assert_eq!(compare_raw_i64_reference(a, b), None);
-        assert_eq!(diff, compare_raw_reference(a, b));
-    }
-
-    #[test]
-    fn compare_raw_subtraction_overflow_falls_back() {
-        // o_cc - s_cc would underflow i64, so the fast path must bail out.
-        let a = Score {
-            ns: 100,
-            coef_ns: 50,
-            diff: 90,
-            coef_const: i64::MAX - 10,
-        };
-        let b = Score {
-            ns: 101,
-            coef_ns: 49,
-            diff: 89,
-            coef_const: i64::MIN + 10,
-        };
-
-        assert_eq!(compare_raw_i64_reference(a, b), None);
-        assert_eq!(a.compare_raw(b), compare_raw_reference(a, b));
     }
 }

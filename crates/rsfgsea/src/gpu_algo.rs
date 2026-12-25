@@ -12,6 +12,27 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Weights for the simple stage on the GPU, in single precision.
+///
+/// The observed scores and the multilevel stage use the integer ranks. The GPU
+/// takes them too where the scores themselves would lead to other sets without
+/// weight: when enough ranks are zero to fill a set, or when single precision
+/// cannot hold the scores.
+fn gpu_weights(abs_weights: &[f64], ranks: &[i64], smallest_size: usize) -> Vec<f32> {
+    let zeros = ranks.iter().filter(|&&rank| rank == 0).count();
+    let weights: Vec<f32> = abs_weights.iter().map(|&w| w as f32).collect();
+    let exact_enough = weights.iter().sum::<f32>().is_finite()
+        && weights
+            .iter()
+            .zip(abs_weights)
+            .all(|(single, &double)| single.is_normal() || double == 0.0);
+    if zeros < smallest_size && exact_enough {
+        weights
+    } else {
+        ranks.iter().map(|&rank| rank as f32).collect()
+    }
+}
+
 pub(crate) fn run(
     ranks: &RankedList,
     pathways: &[Pathway],
@@ -26,6 +47,7 @@ pub(crate) fn run(
         gsea_param,
         ..
     } = *options;
+    ranks.check(gsea_param).map_err(anyhow::Error::msg)?;
     let seed = resolve_rng_seed(options.seed);
     let min_size = options.min_size.max(1);
     let max_size = options.max_size.min(ranks.len().saturating_sub(1));
@@ -34,7 +56,6 @@ pub(crate) fn run(
 
     let (abs_weights, scaled_scores, _ns_total) = ranks.prepare(gsea_param);
     let simple_stats: Vec<f64> = scaled_scores.iter().map(|&score| score as f64).collect();
-    let abs_weights_f32: Vec<f32> = abs_weights.iter().map(|&w| w as f32).collect();
     let gene_to_idx = build_gene_index(ranks);
 
     let mut by_size: BTreeMap<usize, Vec<(usize, Vec<usize>)>> = BTreeMap::new();
@@ -46,9 +67,12 @@ pub(crate) fn run(
         }
     }
 
+    let smallest_size = by_size.keys().next().copied().unwrap_or(0);
+    let weights = gpu_weights(&abs_weights, &scaled_scores, smallest_size);
+
     let runtime = tokio::runtime::Runtime::new()?;
     let engine = runtime.block_on(GpuEngine::new())?;
-    let scores_buffer = engine.upload_scores(&abs_weights_f32);
+    let scores_buffer = engine.upload_scores(&weights);
     let gpu_score_type = match score_type {
         ScoreType::Std => 0,
         ScoreType::Pos => 1,
@@ -92,7 +116,7 @@ pub(crate) fn run(
             gpu_score_type,
         )?;
         total_null_gen_time.fetch_add(gen_start.elapsed().as_micros() as u64, Ordering::Relaxed);
-        null_distribution.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
+        null_distribution.sort_unstable_by(f32::total_cmp);
 
         let (_n_le_all, _n_ge_all, n_le_zero, n_ge_zero, le_zero_sum, ge_zero_sum) =
             GpuEngine::calculate_null_stats(&null_distribution, 0.0);

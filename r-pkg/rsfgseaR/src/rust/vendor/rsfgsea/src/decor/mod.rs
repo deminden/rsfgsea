@@ -69,6 +69,7 @@ pub fn run_decor(
         gsea_param,
         ..
     } = *run;
+    ranks.check(gsea_param).map_err(anyhow::Error::msg)?;
     let seed = resolve_rng_seed(run.seed);
     let formula_context = DecorFormulaContext::from_cache(cache, options)?;
     let gene_to_idx = build_gene_index(ranks);

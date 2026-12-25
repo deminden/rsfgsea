@@ -337,9 +337,9 @@ impl GpuEngine {
                 .collect();
 
             if is_pos {
-                scores.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                scores.sort_by(|a, b| a.0.total_cmp(&b.0));
             } else {
-                scores.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+                scores.sort_by(|a, b| b.0.total_cmp(&a.0));
             }
 
             let mid = sample_size / 2;
@@ -503,9 +503,11 @@ impl GpuEngine {
         let n_total = weights.len();
         let k = hits.len();
         let n_miss = (n_total - k) as f64;
-        let sum_weights: f64 = hits.iter().map(|&idx| weights[idx] as f64).sum();
-        if sum_weights == 0.0 {
-            return Ok(0.0);
+        let mut sum_weights: f64 = hits.iter().map(|&idx| weights[idx] as f64).sum();
+        // Hits without any weight count equally, as on the CPU path.
+        let unweighted = sum_weights == 0.0;
+        if unweighted {
+            sum_weights = k as f64;
         }
 
         let mut curr_max = 0.0;
@@ -521,7 +523,11 @@ impl GpuEngine {
             if es_before < curr_min {
                 curr_min = es_before;
             }
-            curr_sum_weight += weights[hit_idx] as f64;
+            curr_sum_weight += if unweighted {
+                1.0
+            } else {
+                weights[hit_idx] as f64
+            };
             let es_at = (curr_sum_weight / sum_weights) - p_miss;
             if es_at > curr_max {
                 curr_max = es_at;

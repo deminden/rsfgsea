@@ -11,6 +11,7 @@ mod signature;
 mod smoothing;
 mod tail;
 
+use crate::algo_support::cmp_numbers;
 use crate::core::{BlitzOptions, EnrichmentResult, Pathway, RankedList};
 use anyhow::{Result, bail};
 use enrichment::{BlitzScoreScratch, enrichment_score_for_indices, leading_edge_blitz};
@@ -68,6 +69,7 @@ pub fn fgsea_blitz_with_options(
     options: &BlitzOptions,
 ) -> Result<Vec<EnrichmentResult>> {
     validate_options(options, ranks.len())?;
+    ranks.check(1.0).map_err(anyhow::Error::msg)?;
 
     let timings = BlitzTimingLogger::new();
     let stage = timings.start();
@@ -109,10 +111,7 @@ pub fn fgsea_blitz_with_options(
     let stage = timings.start();
     apply_statsmodels_bh_adjustment(&mut results);
     results.sort_by(|a, b| {
-        a.p_value
-            .partial_cmp(&b.p_value)
-            .unwrap()
-            .then_with(|| a.pathway_name.cmp(&b.pathway_name))
+        cmp_numbers(a.p_value, b.p_value).then_with(|| a.pathway_name.cmp(&b.pathway_name))
     });
     timings.finish("bh_and_sort", stage);
     Ok(results)
@@ -265,7 +264,7 @@ fn apply_statsmodels_bh_adjustment(results: &mut [EnrichmentResult]) {
     let mut indices = (0..results.len())
         .filter(|&idx| results[idx].p_value.is_finite())
         .collect::<Vec<_>>();
-    indices.sort_by(|&a, &b| results[a].p_value.partial_cmp(&results[b].p_value).unwrap());
+    indices.sort_by(|&a, &b| cmp_numbers(results[a].p_value, results[b].p_value));
     let m = indices.len() as f64;
     let mut prev = 1.0;
     for rank_idx in (0..indices.len()).rev() {

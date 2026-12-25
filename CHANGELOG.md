@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.5.1
+
+### Fixed
+
+- Multilevel runs no longer crash when random gene sets can have only zero scores. This happened with
+  small pathways and many zero scores, or with scores so large that others round to zero when they are
+  scaled to integers. A zero-sum set compared as equal to every other set, so the order was not
+  consistent, and the sort panicked with "user-provided comparison function does not correctly implement a
+  total order".
+- P-values are now correct for these inputs. **Earlier releases that did not crash returned p-values that
+  were too large, often 1.** Rerun multilevel analyses of small pathways on lists with many zero scores.
+  A zero-sum set now counts its genes equally, as the simple stage already did.
+  Results for all other inputs are byte-identical to 0.5.0.
+- These p-values now differ from R `fgsea` 1.38.0, which has the same flaw in its multilevel stage but does
+  not crash. See [genes with zero scores](./docs/algorithms.md#genes-with-zero-scores) for a comparison
+  with exact p-values.
+- GPU screening scores gene sets with only zero scores like the CPU does. Before, it gave them an ES of 0.
+- Python and the Rust library reject NaN and infinite scores with a clear message, as the CLI and R already
+  did. In Rust, `run_fgsea` panics, and `run_fgsea_gpu` and `run_decor` return an error.
+
+### Documentation
+
+- Multilevel is the default in the CLI, Python, R, GPU, decor and `FgseaOptions`. It already was in 0.5.0, so
+  no default changes, and tests now check it. The deprecated functions behave as before: `fgsea` with
+  `Some(nperm)` runs simple mode.
+- The guides explain that [simple mode](./docs/algorithms.md#simple-mode) cannot return a p-value below about
+  `1 / (n_perm + 1)`, when to use it, and that switching modes changes published p-values.
+- The decor examples use multilevel instead of simple mode.
+
 ## 0.5.0
 
 ### Changed

@@ -19,7 +19,8 @@ pub struct Args {
     #[arg(short = 'n', long = "nPermSimple", default_value_t = 1000)]
     pub n_perm_simple: usize,
 
-    /// Optional fgsea-style simple-mode permutations (forces simple mode in fgsea wrapper mode)
+    /// Run simple mode with this many permutations in fgsea wrapper mode. P-values then cannot be
+    /// smaller than about 1/(nperm + 1)
     #[arg(long = "nperm")]
     pub nperm: Option<usize>,
 
@@ -126,7 +127,8 @@ pub struct Args {
     )]
     pub gsea_param: f64,
 
-    /// Execution mode: fgsea (wrapper semantics), multilevel, simple, or blitz
+    /// Execution mode: fgsea (simple stage, then multilevel refinement), multilevel, simple (fixed
+    /// permutations only), or blitz
     #[arg(long, value_parser = keyword::<InterfaceMode>(), default_value_t = InterfaceMode::Fgsea)]
     pub mode: InterfaceMode,
 

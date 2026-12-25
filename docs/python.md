@@ -69,8 +69,6 @@ res = rsfgseapy.run_gsea_py(
     ranks={"TP53": 3.1, "MYC": 2.8, "ACTB": -1.2},
     gmt_path="data/pathways.gmt",
     method="decor",
-    mode="simple",
-    nperm=10000,
     decor_cache="cache/pathways.decor.tsv",
     decor_expression="data/expression.tsv",
 )
@@ -83,8 +81,6 @@ res = rsfgseapy.run_gsea_py(
     ranks={"TP53": 3.1, "MYC": 2.8, "ACTB": -1.2},
     gmt_path="data/pathways.gmt",
     method="decor",
-    mode="simple",
-    nperm=10000,
     decor_cache="cache/pathways.decor.tsv",
     decor_expression="data/expression.tsv",
     decor_preset="specific",
@@ -98,8 +94,6 @@ res = rsfgseapy.run_gsea_py(
     ranks={"TP53": 3.1, "MYC": 2.8, "ACTB": -1.2},
     gmt_path="data/pathways.gmt",
     method="decor",
-    mode="simple",
-    nperm=10000,
     decor_cache="cache/pathways.decor.tsv",
     decor_expression="data/expression.tsv",
     decor_stringency=75,
@@ -192,7 +186,8 @@ Use this rule:
 - leave `nperm=None` for normal fgsea-style wrapper behavior
 - leave `seed=None` for a fresh random run, or set `seed=<int>` for reproducibility
 - tune `nPermSimple` if you want a different wrapper screening budget
-- set `nperm` only when you deliberately want simple mode
+- set `nperm` only when you deliberately want simple mode; the smallest p-value is then about
+  `1 / (nperm + 1)`, and all p-values change
 
 ## Reproducible Results
 
@@ -227,6 +222,8 @@ Each result is returned as a dictionary with:
 `mode="simple"`
 
 - simple permutations only
+- cannot return a p-value below about `1 / (permutations + 1)`; see
+  [when to use it](./algorithms.md#simple-mode)
 
 `mode="multilevel"`
 

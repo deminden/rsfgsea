@@ -504,7 +504,8 @@ plotGseaTable <- function(
 #' @param mode One of `"fgsea"`, `"simple"`, `"multilevel"`, `"blitz"`.
 #'   Blitz mode targets compatibility with `blitzgsea 1.3.54`.
 #' @param nperm Optional fixed-permutation override for classic wrapper mode;
-#'   unsupported in Blitz mode.
+#'   unsupported in Blitz mode. Setting it turns multilevel refinement off, see
+#'   [fgseaSimple()] for what that does to p-values.
 #' @param sampleSize Multilevel sample size.
 #' @param method One of `"classic"` or `"decor"`. The default preserves the
 #'   fgsea-compatible classic method.
@@ -760,6 +761,11 @@ fgsea <- function(
 }
 
 #' Fixed-permutation simple fgsea interface
+#'
+#' Counts `nperm` random gene sets, so it cannot return a p-value below about
+#' `1 / (nperm + 1)`, however strong the enrichment is. Use it for a fixed
+#' runtime or to match an earlier fixed-permutation analysis, and [fgsea()]
+#' otherwise. Switching between the two changes published p-values.
 #'
 #' @param pathways Either a named list of character vectors or a path to a GMT file.
 #' @param stats Named numeric vector of preranked statistics, or a path to a ranked-list file.

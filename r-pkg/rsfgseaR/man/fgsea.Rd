@@ -74,7 +74,8 @@ Blitz mode and uses four calibration workers in Blitz mode.}
 Blitz mode targets compatibility with \verb{blitzgsea 1.3.54}.}
 
 \item{nperm}{Optional fixed-permutation override for classic wrapper mode;
-unsupported in Blitz mode.}
+unsupported in Blitz mode. Setting it turns multilevel refinement off, see
+\code{\link[=fgseaSimple]{fgseaSimple()}} for what that does to p-values.}
 
 \item{sampleSize}{Multilevel sample size.}
 

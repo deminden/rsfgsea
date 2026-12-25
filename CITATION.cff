@@ -5,7 +5,7 @@ authors:
 - family-names: "Demin"
   given-names: "Denis"
 title: "rsfgsea: Decor, Classic fgsea, and Native Blitz GSEA"
-version: "0.5.0"
+version: "0.5.1"
 abstract: >-
   A high-performance Rust implementation of preranked Gene Set Enrichment
   Analysis with redundancy-aware decor, fgsea-compatible, and native

@@ -478,3 +478,31 @@ test_that("plotGseaTable writes a PNG file", {
   expect_true(file.exists(out_path))
   expect_gt(file.info(out_path)$size, 0)
 })
+
+test_that("the default mode is multilevel and simple modes stay above 1 / (nperm + 1)", {
+  genes <- sprintf("g%d", seq_len(500))
+  stats <- setNames(250.5 - seq_along(genes), genes)
+  pathways <- list(TOP = genes[1:20])
+
+  default <- rsfgseaR::fgsea(pathways, stats, nPermSimple = 200L, seed = 1L)
+  explicit <- rsfgseaR::fgseaMultilevel(pathways, stats, nPermSimple = 200L, seed = 1L)
+  simple <- rsfgseaR::fgseaSimple(pathways, stats, nperm = 200L, seed = 1L)
+  forced <- rsfgseaR::fgsea(pathways, stats, nperm = 200L, seed = 1L)
+
+  expect_lt(default$pval, 1e-10)
+  expect_identical(default$pval, explicit$pval)
+  expect_gt(simple$pval, 1 / 201 - 1e-12)
+  expect_gt(forced$pval, 1 / 201 - 1e-12)
+})
+
+test_that("zero scores do not stop multilevel runs", {
+  genes <- sprintf("g%04d", 0:99)
+  stats <- setNames(c(20:1, rep(0, 80)), genes)
+  for (seed in 1:20) {
+    res <- rsfgseaR::fgseaMultilevel(
+      list(TOP = genes[1:3]), stats,
+      nPermSimple = 100L, minSize = 2L, seed = seed
+    )
+    expect_lt(res$pval, 0.2)
+  }
+})

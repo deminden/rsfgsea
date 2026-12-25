@@ -202,7 +202,7 @@ async fn test_fgsea_simple_pathway_random() {
 
     // Random pathway: evenly distributed
     use rand::prelude::*;
-    let mut rng = rand::rng();
+    let mut rng = StdRng::seed_from_u64(7);
     let mut pathway_random: Vec<usize> = (0..n_total).collect();
     pathway_random.shuffle(&mut rng);
     pathway_random.truncate(k);
@@ -293,4 +293,86 @@ async fn test_fgsea_simple_realistic() {
 
     assert!(result.es > 0.0, "Should have positive ES");
     assert!(result.p_value < 0.01, "Should be highly significant");
+}
+
+/// Sets without any weight count their hits equally, on the GPU as on the CPU.
+#[test]
+fn test_gpu_scores_zero_sum_sets_like_the_cpu() {
+    use rsfgsea::prelude::{ScoreType, calculate_es_fgsea};
+
+    let engine = skip_if_no_gpu!(pollster::block_on(GpuEngine::new()));
+    let n_total = 40usize;
+    let weights: Vec<f32> = (0..n_total)
+        .map(|i| if i < 4 { 3.0 } else { 0.0 })
+        .collect();
+    let stats: Vec<f64> = weights.iter().map(|&w| f64::from(w)).collect();
+    let sets: [[u32; 3]; 5] = [
+        [10, 11, 12],
+        [5, 20, 39],
+        [37, 38, 39],
+        [0, 20, 30],
+        [4, 18, 33],
+    ];
+    for (code, score_type) in [ScoreType::Std, ScoreType::Pos, ScoreType::Neg]
+        .into_iter()
+        .enumerate()
+    {
+        let scores = engine
+            .compute_es_batch(&weights, sets.as_flattened(), 3, 40, 5, code as u32)
+            .unwrap();
+        for (set, gpu) in sets.iter().zip(scores) {
+            let hits: Vec<usize> = set.iter().map(|&hit| hit as usize).collect();
+            let (cpu, _) = calculate_es_fgsea(&stats, &hits, n_total, score_type);
+            assert!(
+                (f64::from(gpu.es) - cpu).abs() < 1e-6,
+                "{set:?} {score_type:?}: gpu {} cpu {cpu}",
+                gpu.es
+            );
+        }
+    }
+}
+
+/// The multilevel p-values of the hybrid path agree with the CPU path when
+/// ranks become zero after scaling.
+#[test]
+fn test_gpu_run_with_ranks_that_scale_to_zero() {
+    use rsfgsea::prelude::*;
+
+    if let Err(e) = pollster::block_on(GpuEngine::new()) {
+        println!("Skipping test: {e}");
+        return;
+    }
+    if gl_backend_in_libtest() {
+        return;
+    }
+    let score = |i: usize| {
+        if i < 5 {
+            1e12 - i as f64 * 1e10
+        } else {
+            1.0 - 0.01 * i as f64
+        }
+    };
+    let genes: Vec<String> = (0..100).map(|i| format!("G{i}")).collect();
+    let pathway = Pathway {
+        name: "top".to_string(),
+        description: None,
+        genes: genes[..3].to_vec(),
+    };
+    let ranks = RankedList::new(genes, (0..100).map(score).collect());
+    let options = FgseaOptions {
+        n_perm: 20_000,
+        seed: Some(3),
+        sample_size: 1001,
+        ..FgseaOptions::default()
+    };
+    let cpu = run_fgsea(&ranks, std::slice::from_ref(&pathway), &options);
+    let gpu = run_fgsea_gpu(&ranks, &[pathway], &options).unwrap();
+    assert_eq!(cpu[0].es, gpu[0].es);
+    let ratio = gpu[0].p_value / cpu[0].p_value;
+    assert!(
+        (0.8..1.25).contains(&ratio),
+        "{} {}",
+        gpu[0].p_value,
+        cpu[0].p_value
+    );
 }

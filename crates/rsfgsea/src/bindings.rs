@@ -350,6 +350,7 @@ impl GseaRequest {
         pathways: &[Pathway],
         decor_cache: Option<&DecorCache>,
     ) -> Result<Vec<EnrichmentResult>> {
+        ranks.check(self.gsea_param).map_err(anyhow::Error::msg)?;
         if self.mode == InterfaceMode::Blitz {
             return fgsea_blitz_with_options(ranks, pathways, &self.blitz_options());
         }
@@ -466,6 +467,46 @@ mod tests {
                 "{mode} {nperm:?}"
             );
         }
+    }
+
+    #[test]
+    fn defaults_are_multilevel_for_every_method() {
+        assert!(FgseaOptions::default().multilevel);
+        for method in [EnrichmentMethod::Classic, EnrichmentMethod::Decor] {
+            for gpu in [false, true] {
+                let request = GseaRequest {
+                    method,
+                    gpu,
+                    ..GseaRequest::default()
+                };
+                assert!(request.fgsea_options().multilevel, "{method} gpu {gpu}");
+            }
+        }
+    }
+
+    #[test]
+    fn scores_that_cannot_be_ranked_are_rejected() {
+        let genes = || vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let requests = [
+            request(InterfaceMode::Fgsea),
+            request(InterfaceMode::Simple),
+            request(InterfaceMode::Blitz),
+        ];
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let ranks = RankedList::new(genes(), vec![1.0, bad, -1.0]);
+            for request in &requests {
+                let error = request.run(&ranks, &[], None).unwrap_err().to_string();
+                assert_eq!(error, "ranking scores must be finite.");
+            }
+        }
+        let ranks = RankedList::new(genes(), vec![1e200, 1.0, -1.0]);
+        let squared = GseaRequest {
+            gsea_param: 2.0,
+            ..GseaRequest::default()
+        };
+        let error = squared.run(&ranks, &[], None).unwrap_err().to_string();
+        assert!(error.contains("too large or too small"), "{error}");
+        assert!(GseaRequest::default().run(&ranks, &[], None).is_ok());
     }
 
     #[test]

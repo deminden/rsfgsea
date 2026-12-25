@@ -1,4 +1,5 @@
 use super::compat::numpy_pairwise_sum;
+use crate::algo_support::cmp_numbers;
 use core::range::Range;
 
 // LOWESS smooths noisy anchor fits into stable per-pathway-size model parameters.
@@ -30,10 +31,7 @@ impl LinearInterp {
         // written: a reciprocal or slope rewrite changes a few ulps, which
         // can be amplified substantially by the inverse-normal transform in
         // extreme Blitz tails.
-        let upper = match self
-            .x
-            .binary_search_by(|probe| probe.partial_cmp(&xq).unwrap())
-        {
+        let upper = match self.x.binary_search_by(|probe| cmp_numbers(*probe, xq)) {
             Ok(i) | Err(i) => i.clamp(1, n - 1),
         };
         let lower = upper - 1;
@@ -128,7 +126,7 @@ pub(super) fn lowess(y: &[f64], x: &[f64], frac: f64) -> Vec<f64> {
 
         residuals.clear();
         residuals.extend(y.iter().zip(&fitted).map(|(yi, fi)| (yi - fi).abs()));
-        residuals.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        residuals.sort_by(|a, b| cmp_numbers(*a, *b));
         let median = if n.is_multiple_of(2) {
             0.5 * (residuals[n / 2 - 1] + residuals[n / 2])
         } else {

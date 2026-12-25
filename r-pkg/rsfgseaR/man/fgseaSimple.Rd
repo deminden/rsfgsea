@@ -56,5 +56,8 @@ On WSL2, if CUDA is visible but WebGPU selects \code{llvmpipe}, start R with
 A data frame with fgsea-style result columns.
 }
 \description{
-Fixed-permutation simple fgsea interface
+Counts \code{nperm} random gene sets, so it cannot return a p-value below about
+\code{1 / (nperm + 1)}, however strong the enrichment is. Use it for a fixed
+runtime or to match an earlier fixed-permutation analysis, and \code{\link[=fgsea]{fgsea()}}
+otherwise. Switching between the two changes published p-values.
 }

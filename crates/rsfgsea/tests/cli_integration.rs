@@ -611,3 +611,38 @@ fn plot_table_cli_writes_png() {
     );
     assert!(width > height, "expected table plot to be wider than tall");
 }
+
+#[test]
+fn test_default_mode_refines_p_values_below_the_simple_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let ranks = dir.path().join("ranks.rnk");
+    let gmt = dir.path().join("sets.gmt");
+    let rows: String = (0..500)
+        .map(|i| format!("G{i}\t{}\n", 250.5 - f64::from(i)))
+        .collect();
+    std::fs::write(&ranks, rows).unwrap();
+    let genes: Vec<String> = (0..20).map(|i| format!("G{i}")).collect();
+    std::fs::write(&gmt, format!("top\tna\t{}\n", genes.join("\t"))).unwrap();
+
+    let p_value = |extra: &[&str]| -> f64 {
+        let output = dir.path().join("out.tsv");
+        Command::new(env!("CARGO_BIN_EXE_rsfgsea"))
+            .arg("--ranks")
+            .arg(&ranks)
+            .arg("--gmt")
+            .arg(&gmt)
+            .arg("--output")
+            .arg(&output)
+            .args(["--seed", "1", "-n", "200"])
+            .args(extra)
+            .assert()
+            .success();
+        let table = std::fs::read_to_string(output).unwrap();
+        let row = table.lines().nth(1).unwrap();
+        row.split('\t').nth(4).unwrap().parse().unwrap()
+    };
+    assert!(p_value(&[]) < 1e-10);
+    for simple in [&["--mode", "simple"][..], &["--nperm", "200"][..]] {
+        assert!(p_value(simple) > 1.0 / 201.0 - 1e-12);
+    }
+}

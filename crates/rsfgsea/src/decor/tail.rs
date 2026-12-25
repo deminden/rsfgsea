@@ -2,7 +2,7 @@
 
 use super::DecorWorking;
 use super::score::calculate_es_decor_prechecked;
-use crate::algo_support::multilevel_error;
+use crate::algo_support::{cmp_numbers, multilevel_error};
 use crate::core::ScoreType;
 use crate::esruler_compat::beta_mean_log;
 use crate::rng_compat::{Mt19937Compat, UniformRange, combination, uid_wrapper};
@@ -35,7 +35,7 @@ pub(super) fn median_f64(values: &mut [f64]) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    values.sort_by(|a, b| cmp_numbers(*a, *b));
     let mid = values.len() / 2;
     if values.len().is_multiple_of(2) {
         Some((values[mid - 1] + values[mid]) / 2.0)
@@ -449,11 +449,7 @@ pub(super) fn run_decor_multilevel_tail(
     let mut adj_log_pval = 0.0_f64;
     let mut last_bound = f64::NEG_INFINITY;
     for _ in 0..DECOR_MULTILEVEL_MAX_LEVELS {
-        samples.sort_by(|a, b| {
-            a.score
-                .partial_cmp(&b.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        samples.sort_by(|a, b| cmp_numbers(a.score, b.score));
 
         let central_score = samples[sample_size / 2].score;
         if !central_score.is_finite() {
